@@ -125,6 +125,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(len(http.calls), 2)
         self.assertIn("/papi/theaters/31/showtimes", http.calls[0][1])
 
+    def test_us_registers_all_theaters_before_requesting_maps(self):
+        start = datetime.now(ZoneInfo("America/Chicago")).replace(
+            hour=15, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+        for tid in ("31", "32"):
+            self.db.theater("US", tid, timezone_name="America/Chicago")
+        http = FakeHttp({
+            "showtimes": [{"cinemarkMovieId": 110907, "movieTitle": "Filme",
+                           "showtimesByPrintType": [{"showtimes": [
+                               {"id": 559258, "startTime": start, "seatsAvailable": 30, "totalSeats": 60}]}]}],
+            "": '<button id="row1col1" showtimeId="559258" available="True"></button>',
+        }, self.db)
+        usa(http, self.db, 0, [], seatmap_max=1)
+        self.assertEqual(self.db.db.execute("SELECT count(*) FROM sessions WHERE country='US'").fetchone()[0], 2)
+        self.assertEqual([url.rsplit("/", 1)[-1] for _, url, _ in http.calls[:2]], ["showtimes", "showtimes"])
+        self.assertEqual(sum("TicketSeatMap" in url for _, url, _ in http.calls), 1)
+
     def test_one_country_error_does_not_stop_next_country(self):
         class Counters:
             requests = 0
@@ -329,7 +345,7 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNotNone(request_id)
         self.assertEqual((client.requests, client.errors), (1, 0))
 
-    def test_us_404_after_429_pauses_host(self):
+    def test_us_404_after_429_does_not_hide_other_theaters(self):
         class Response:
             status = 200
             headers = {"Content-Type": "application/json"}
@@ -347,10 +363,9 @@ class CollectorTests(unittest.TestCase):
             client.get("US", url)
             client.get("US", url, allow_not_found=True)
             client.get("US", url, allow_not_found=True)
-            with self.assertRaises(FetchError):
-                client.get("US", url, allow_not_found=True)
-        self.assertIn("www.cinemark.com", client.blocked_hosts)
-        self.assertEqual(client.errors, 1)
+            client.get("US", url, allow_not_found=True)
+        self.assertNotIn("www.cinemark.com", client.blocked_hosts)
+        self.assertEqual(client.errors, 0)
 
     def test_databricks_volume_path_and_snapshot_copy(self):
         path, catalog, schema = volume_location("/Volumes/main/default/cinemark")

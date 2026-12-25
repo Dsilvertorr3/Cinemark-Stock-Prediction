@@ -106,6 +106,7 @@ def main():
     parser.add_argument("--us-movie-ids", default="")
     parser.add_argument("--per-host-per-minute", type=float, default=60)
     parser.add_argument("--us-per-minute", type=float, default=20)
+    parser.add_argument("--us-seatmap-max", type=int, default=1000)
     parser.add_argument("--global-per-minute", type=float, default=80)
     args = parser.parse_args()
     volume, catalog, schema = volume_location(args.volume_path)
@@ -141,7 +142,8 @@ def main():
                 countries = [part.strip().upper() for part in args.countries.split(",") if part.strip()]
                 run_once(db, http, countries, 0,
                          [part.strip() for part in args.us_movie_ids.split(",") if part.strip()], 4,
-                         skip_seatmaps=args.skip_seatmaps, mode=args.mode)
+                         skip_seatmaps=args.skip_seatmaps, mode=args.mode,
+                         us_seatmap_max=args.us_seatmap_max)
                 db.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 db.db.close()
