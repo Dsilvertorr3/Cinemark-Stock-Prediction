@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -112,7 +112,8 @@ class CollectorTests(unittest.TestCase):
         with patch("cinemark_collector.__main__.brasil", side_effect=RuntimeError("falha simulada")), \
              patch("cinemark_collector.__main__.south_america") as next_country:
             with self.assertLogs(level="ERROR") as logs:
-                run_once(self.db, http, ["BR", "AR"], 0, [], 4)
+                run_once(self.db, http, ["BR", "AR"], 0, [], 4,
+                         at=datetime(2026, 1, 1, 4, tzinfo=timezone.utc))
         next_country.assert_called_once()
         self.assertIn("falha simulada", " ".join(logs.output))
         self.assertEqual(self.db.db.execute("SELECT errors FROM runs").fetchone()[0], 1)
@@ -174,12 +175,51 @@ class CollectorTests(unittest.TestCase):
         http = Counters()
         def discovered(*args, **kwargs):
             http.requests += 1
+        at = datetime(2026, 1, 1, 4, tzinfo=timezone.utc)  # 01:00 em São Paulo
         with patch("cinemark_collector.__main__.brasil", side_effect=discovered) as discover, \
              patch("cinemark_collector.__main__.refresh_brazil") as refresh:
-            run_once(self.db, http, ["BR"], 0, [], 4)
-            run_once(self.db, http, ["BR"], 0, [], 4)
+            run_once(self.db, http, ["BR"], 0, [], 4, at=at)
+            run_once(self.db, http, ["BR"], 0, [], 4, at=at)
         discover.assert_called_once()
         refresh.assert_called_once()
+
+    def test_auto_waits_until_one_am_in_each_country(self):
+        class Counters:
+            requests = 0
+            errors = 0
+        http = Counters()
+        def discovered(*args, **kwargs):
+            http.requests += 1
+        with patch("cinemark_collector.__main__.brasil", side_effect=discovered) as br, \
+             patch("cinemark_collector.__main__.south_america", side_effect=discovered) as ar, \
+             patch("cinemark_collector.__main__.refresh_brazil") as refresh_br, \
+             patch("cinemark_collector.__main__.refresh_south") as refresh_ar:
+            run_once(self.db, http, ["BR"], 0, [], 4,
+                     at=datetime(2026, 1, 1, 3, 59, tzinfo=timezone.utc))
+            self.assertEqual((br.call_count, ar.call_count), (0, 0))
+            run_once(self.db, http, ["BR", "BO"], 0, [], 4,
+                     at=datetime(2026, 1, 1, 4, tzinfo=timezone.utc))
+            run_once(self.db, http, ["BO"], 0, [], 4,
+                     at=datetime(2026, 1, 1, 5, tzinfo=timezone.utc))
+        self.assertEqual((br.call_count, ar.call_count), (1, 1))
+        self.assertEqual((refresh_br.call_count, refresh_ar.call_count), (1, 1))
+
+    def test_central_america_timezones_collect_separately(self):
+        class Counters:
+            requests = 0
+            errors = 0
+        http = Counters()
+        def discovered(*args, **kwargs):
+            http.requests += 1
+        with patch("cinemark_collector.__main__.central_america", side_effect=discovered) as discover, \
+             patch("cinemark_collector.__main__.refresh_central") as refresh:
+            run_once(self.db, http, ["CR", "PA"], 0, [], 4,
+                     at=datetime(2026, 1, 1, 6, tzinfo=timezone.utc))
+        discover.assert_called_once()
+        self.assertEqual(discover.call_args.args[3], {"PA"})
+        self.assertEqual(refresh.call_args.args[2], ["CR"])
+        self.assertFalse(self.db.daily_collected("CR", "2026-01-01"))
+        self.assertTrue(self.db.daily_collected("PA", "2026-01-01"))
 
     def test_us_refresh_uses_one_showtimes_request_for_two_sessions(self):
         date = datetime.now(ZoneInfo("America/New_York")).replace(hour=23, minute=0, second=0, microsecond=0).isoformat()

@@ -14,7 +14,7 @@ from .storage import Storage, now_utc
 from zoneinfo import ZoneInfo
 
 
-def run_once(db, http, countries, days_ahead, us_movie_ids, end_grace_hours, skip_seatmaps=False, mode="auto"):
+def run_once(db, http, countries, days_ahead, us_movie_ids, end_grace_hours, skip_seatmaps=False, mode="auto", at=None):
     started = now_utc()
     before_requests, before_errors = http.requests, http.errors
     run_id = db.db.execute("INSERT INTO runs(started_at) VALUES(?)", (started,)).lastrowid
@@ -25,10 +25,11 @@ def run_once(db, http, countries, days_ahead, us_movie_ids, end_grace_hours, ski
                       lambda: brasil(http, db, days_ahead, include_seatmaps=not skip_seatmaps),
                       lambda: refresh_brazil(http, db, end_grace_hours)))
     central = sorted(set(countries) & {"CR", "SV", "GT", "HN", "NI", "PA"})
-    if central:
-        tasks.append(("CA", central, "America/Panama",
-                      lambda: central_america(http, db, days_ahead, set(central)),
-                      lambda: refresh_central(http, db, central, end_grace_hours)))
+    for timezone_name in sorted({CA_TIMEZONES[m] for m in central}):
+        markets = [m for m in central if CA_TIMEZONES[m] == timezone_name]
+        tasks.append(("CA", markets, timezone_name,
+                      lambda ms=markets: central_america(http, db, days_ahead, set(ms)),
+                      lambda ms=markets: refresh_central(http, db, ms, end_grace_hours)))
     for country in SOUTH:
         if country in countries:
             tasks.append((country, [country], SOUTH[country][1],
@@ -43,9 +44,11 @@ def run_once(db, http, countries, days_ahead, us_movie_ids, end_grace_hours, ski
                       lambda: usa(http, db, days_ahead, us_movie_ids),
                       lambda: refresh_usa(http, db, end_grace_hours)))
     for country, markets, timezone_name, full_task, refresh_task in tasks:
-        local_dates = {m: datetime.now(ZoneInfo(CA_TIMEZONES[m] if country == "CA" else timezone_name)).date().isoformat()
-                       for m in markets}
-        daily = mode == "full" or (mode == "auto" and any(not db.daily_collected(m, day) for m, day in local_dates.items()))
+        local_times = {m: (at or datetime.now(timezone.utc)).astimezone(ZoneInfo(timezone_name)) for m in markets}
+        local_dates = {m: value.date().isoformat() for m, value in local_times.items()}
+        daily = mode == "full" or (mode == "auto" and any(
+            value.hour >= 1 and not db.daily_collected(m, local_dates[m])
+            for m, value in local_times.items()))
         logging.info("%s %s (%s)", "Cadastro diário" if daily else "Disponibilidade", country, local_dates)
         errors_before = http.errors
         requests_before = http.requests
@@ -83,8 +86,8 @@ def main():
     parser.add_argument("--global-per-minute", type=float, default=80)
     parser.add_argument("--end-grace-hours", type=float, default=4)
     parser.add_argument("--us-movie-ids", default="", help="IDs separados por vírgulas; exigidos para coletar sessões dos EUA")
-    parser.add_argument("--loop", action="store_true", help="Repetir a cada 30 minutos")
-    parser.add_argument("--interval-minutes", type=int, default=30)
+    parser.add_argument("--loop", action="store_true", help="Repetir a cada 60 minutos")
+    parser.add_argument("--interval-minutes", type=int, default=60)
     args = parser.parse_args()
     if args.days_ahead < 0 or args.per_host_per_minute <= 0 or args.global_per_minute <= 0 or args.interval_minutes <= 0:
         parser.error("Dias, intervalo e limite de requisições devem ser válidos")
