@@ -12,6 +12,7 @@ from cinemark_collector.combine import combine
 from cinemark_collector.export import price_columns
 from cinemark_collector.refresh import refresh_brazil, refresh_usa
 from cinemark_collector.http import HttpClient
+from cinemark_collector.databricks_job import volume_location, copy_persistent
 
 
 class FakeHttp:
@@ -264,6 +265,19 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(headers["origin"], "https://www.cinemark.com.br")
         self.assertEqual(headers["referer"], "https://www.cinemark.com.br/")
         self.assertIn("Mozilla/5.0", headers["user-agent"])
+
+    def test_databricks_volume_path_and_snapshot_copy(self):
+        path, catalog, schema = volume_location("/Volumes/main/default/cinemark")
+        self.assertEqual((str(path), catalog, schema),
+                         ("/Volumes/main/default/cinemark", "main", "default"))
+        with self.assertRaises(ValueError):
+            volume_location("/tmp/cinemark")
+        source = Path(self.tmp.name) / "source.db"
+        target = Path(self.tmp.name) / "volume" / "cinemark.db"
+        source.write_bytes(b"sqlite snapshot")
+        copy_persistent(source, target)
+        self.assertEqual(target.read_bytes(), b"sqlite snapshot")
+        self.assertFalse(target.with_name("cinemark.db.pending").exists())
 
 
 if __name__ == "__main__":

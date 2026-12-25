@@ -2,6 +2,8 @@
 
 O código contém adaptadores para as cinco famílias de fontes documentadas nos 14 mercados. Salva respostas brutas compactadas, o estado mais recente de cada sessão, observações de disponibilidade e preços por categoria em SQLite. A cobertura real depende de acesso e validação por fonte.
 
+Para executar e agendar a coleta no Databricks sem GitHub Actions, veja [databricks/README.md](databricks/README.md).
+
 ## GitHub Actions
 
 O workflow `Coleta Cinemark` é agendado a cada hora cheia (UTC) e também aceita acionamento manual em **Actions → Coleta Cinemark → Run workflow**. A partir de 04:00 no horário local de cada país, a primeira execução ainda sem cadastro do dia busca as sessões de hoje; as seguintes atualizam assentos livres. O GitHub pode atrasar o início, e os países são processados em sequência, portanto 04:00 é a hora mínima para o cadastro, não uma garantia de início exato. Cada execução restaura o SQLite do artefato mais recente, coleta e publica três artefatos: `cinemark-sqlite` (banco), `cinemark-exports` (CSVs por país e consolidado) e `cinemark-log` (erros). Baixe-os pela página da execução em **Actions**. A retenção é de sete dias; copie os arquivos para armazenamento duradouro antes desse prazo se precisar guardar o histórico.

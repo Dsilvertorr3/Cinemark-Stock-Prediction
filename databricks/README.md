@@ -1,0 +1,58 @@
+# Executar a coleta no Databricks
+
+O Job usa o código Python deste repositório. As requisições HTTP saem do compute do Databricks. O SQLite é copiado do Volume para o disco local do driver durante a execução e devolvido ao Volume ao final; isso evita executar transações SQLite diretamente sobre o armazenamento do Volume. As tabelas Delta servem para consulta e modelagem.
+
+## 1. Criar o Volume e importar o histórico
+
+No SQL Editor do workspace, execute:
+
+```sql
+CREATE VOLUME IF NOT EXISTS main.default.cinemark;
+```
+
+No **Catalog Explorer → main → default → cinemark**, envie o `cinemark.db` mais recente, baixado do artefato `cinemark-sqlite` da última execução do GitHub Actions. O destino precisa ser `/Volumes/main/default/cinemark/cinemark.db`. Sem esse arquivo, o Job inicia uma base vazia. Depois de validar a primeira execução do Databricks, desative o agendamento antigo do GitHub Actions para evitar duas coletas independentes.
+
+## 2. Criar um Job
+
+Em **Workflows → Jobs → Create Job**, configure:
+
+| Campo | Valor |
+|---|---|
+| Nome | `Coleta Cinemark Databricks` |
+| Fonte | Git |
+| Provedor | GitHub |
+| URL | `https://github.com/Dsilvertorr3/Cinemark-Stock-Prediction.git` |
+| Branch | `main` |
+| Tipo de tarefa | Python script |
+| Arquivo | `databricks/collect_job.py` |
+| Parâmetros | `--volume-path` e `/Volumes/main/default/cinemark` |
+| Compute | Serverless Jobs, se disponível; caso contrário, um cluster com Unity Catalog, PySpark e Delta |
+| Máximo de execuções simultâneas | `1` |
+| Timeout | pelo menos `6 horas` para a primeira coleta completa |
+
+Configure um agendamento horário em UTC, com expressão Quartz `0 0 * * * ?`. O modo `auto` cadastra as sessões de cada país a partir das 04:00 no horário local e atualiza os assentos nas execuções seguintes. Um ciclo que ultrapasse uma hora atrasa a próxima execução; o Databricks pode enfileirar ou pular disparos conforme a configuração do Job.
+
+Para os EUA, acrescente `--us-movie-ids` e uma lista atual de IDs separados por vírgulas. Sem essa lista, o coletor cadastra apenas os cinemas americanos. Para uma coleta pontual de diagnóstico, acrescente `--countries BR --mode full --skip-seatmaps` e retire esses parâmetros após o teste. O parâmetro `--skip-seatmaps` não consulta a disponibilidade brasileira nessa execução.
+
+## 3. Conferir o resultado
+
+Execute **Run now** uma vez, confira o log e consulte:
+
+```sql
+SELECT country, count(*) AS sessoes
+FROM main.default.cinemark_consolidado
+GROUP BY country
+ORDER BY country;
+
+SELECT category, count(*) AS tarifas
+FROM main.default.cinemark_prices
+WHERE country = 'BR'
+GROUP BY category
+ORDER BY category;
+```
+
+O Job cria `cinemark_theaters`, `cinemark_theater_movies`, `cinemark_sessions`, `cinemark_session_observations`, `cinemark_prices`, `cinemark_requests`, `cinemark_runs`, `cinemark_daily_collections` e `cinemark_consolidado` em `main.default`. No Volume, mantém `cinemark.db`, `cinemark.previous.db`, `cinemark.log` e `exports/` com CSVs por país, `consolidado.csv` e `cobertura.csv`.
+
+O primeiro teste deve confirmar acesso HTTPS às fontes a partir do compute do Databricks. O HTTP 200 observado no ambiente Codex e no runner do GitHub com cabeçalhos ajustados não garante o mesmo resultado no Databricks. Se uma fonte responder 403 ou 429, a falha aparece no log e na tabela `cinemark_requests`.
+
+O Job sincroniza com Delta apenas os registros alterados desde a última sincronização concluída. Mantém o SQLite e os CSVs no Volume como cópias de recuperação e inspeção. As requisições brutas ficam compactadas na coluna `body_gzip` de `cinemark_requests`.
