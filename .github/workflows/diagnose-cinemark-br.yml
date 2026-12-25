@@ -64,4 +64,22 @@ jobs:
                         f'{exc.headers.get("Content-Type")}, cloudflare={b"Cloudflare" in body}', flush=True)
               except Exception as exc:
                   print(f'{label}: {type(exc).__name__}: {exc}', flush=True)
+
+          browser_headers = {
+              'User-Agent': ('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                             '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),
+              'Accept': 'application/json, text/plain, */*',
+              'Origin': 'https://www.cinemark.com.br',
+              'Referer': 'https://www.cinemark.com.br/',
+          }
+          try:
+              with urllib.request.urlopen(urllib.request.Request(urls['states'], headers=browser_headers), timeout=20) as response:
+                  body = response.read()
+                  print(f'states_browser_headers: HTTP {response.status}, {len(body)} bytes', flush=True)
+          except urllib.error.HTTPError as exc:
+              body = exc.read()
+              print(f'states_browser_headers: HTTP {exc.code}, {len(body)} bytes, '
+                    f'cloudflare={b"Cloudflare" in body}', flush=True)
+          except Exception as exc:
+              print(f'states_browser_headers: {type(exc).__name__}: {exc}', flush=True)
           PY
