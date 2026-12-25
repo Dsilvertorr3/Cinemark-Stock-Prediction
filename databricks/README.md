@@ -4,13 +4,15 @@ O Job usa o código Python deste repositório. As requisições HTTP saem do com
 
 ## 1. Criar o Volume e importar o histórico
 
-No SQL Editor do workspace, execute:
+Primeiro, descubra o catálogo ativo no SQL Editor:
 
 ```sql
-CREATE VOLUME IF NOT EXISTS main.default.cinemark;
+SELECT current_catalog() AS catalogo, current_schema() AS esquema;
 ```
 
-No **Catalog Explorer → main → default → cinemark**, envie o `cinemark.db` mais recente, baixado do artefato `cinemark-sqlite` da última execução do GitHub Actions. O destino precisa ser `/Volumes/main/default/cinemark/cinemark.db`. Sem esse arquivo, o Job inicia uma base vazia. Depois de validar a primeira execução do Databricks, desative o agendamento antigo do GitHub Actions para evitar duas coletas independentes.
+Se `default.cinemark` já foi criado com sucesso, ele é o Volume `cinemark` no esquema `default` do catálogo ativo. Caso contrário, execute `CREATE VOLUME IF NOT EXISTS default.cinemark;` com o catálogo correto selecionado. Substitua `<catalogo>` abaixo pelo valor retornado por `current_catalog()`.
+
+Em **Catalog Explorer → <catalogo> → default → Volumes → cinemark**, use **Upload files** para enviar o `cinemark.db` mais recente, baixado do artefato `cinemark-sqlite` da última execução do GitHub Actions. O destino precisa ser `/Volumes/<catalogo>/default/cinemark/cinemark.db`. O arquivo deve ficar na raiz do Volume, não dentro de uma pasta adicional. Sem ele, o Job inicia uma base vazia. Depois de validar a primeira execução do Databricks, desative o agendamento antigo do GitHub Actions para evitar duas coletas independentes.
 
 ## 2. Criar um Job
 
@@ -25,7 +27,7 @@ Em **Workflows → Jobs → Create Job**, configure:
 | Branch | `main` |
 | Tipo de tarefa | Python script |
 | Arquivo | `databricks/collect_job.py` |
-| Parâmetros | `--volume-path` e `/Volumes/main/default/cinemark` |
+| Parâmetros | `--volume-path` e `/Volumes/<catalogo>/default/cinemark` |
 | Compute | Serverless Jobs, se disponível; caso contrário, um cluster com Unity Catalog, PySpark e Delta |
 | Máximo de execuções simultâneas | `1` |
 | Timeout | pelo menos `6 horas` para a primeira coleta completa |
@@ -40,18 +42,18 @@ Execute **Run now** uma vez, confira o log e consulte:
 
 ```sql
 SELECT country, count(*) AS sessoes
-FROM main.default.cinemark_consolidado
+FROM default.cinemark_consolidado
 GROUP BY country
 ORDER BY country;
 
 SELECT category, count(*) AS tarifas
-FROM main.default.cinemark_prices
+FROM default.cinemark_prices
 WHERE country = 'BR'
 GROUP BY category
 ORDER BY category;
 ```
 
-O Job cria `cinemark_theaters`, `cinemark_theater_movies`, `cinemark_sessions`, `cinemark_session_observations`, `cinemark_prices`, `cinemark_requests`, `cinemark_runs`, `cinemark_daily_collections` e `cinemark_consolidado` em `main.default`. No Volume, mantém `cinemark.db`, `cinemark.previous.db`, `cinemark.log` e `exports/` com CSVs por país, `consolidado.csv` e `cobertura.csv`.
+O Job cria `cinemark_theaters`, `cinemark_theater_movies`, `cinemark_sessions`, `cinemark_session_observations`, `cinemark_prices`, `cinemark_requests`, `cinemark_runs`, `cinemark_daily_collections` e `cinemark_consolidado` em `<catalogo>.default`. No Volume, mantém `cinemark.db`, `cinemark.previous.db`, `cinemark.log` e `exports/` com CSVs por país, `consolidado.csv` e `cobertura.csv`.
 
 O primeiro teste deve confirmar acesso HTTPS às fontes a partir do compute do Databricks. O HTTP 200 observado no ambiente Codex e no runner do GitHub com cabeçalhos ajustados não garante o mesmo resultado no Databricks. Se uma fonte responder 403 ou 429, a falha aparece no log e na tabela `cinemark_requests`.
 
