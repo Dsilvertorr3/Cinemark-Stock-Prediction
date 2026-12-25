@@ -58,3 +58,7 @@ O Job cria `cinemark_theaters`, `cinemark_theater_movies`, `cinemark_sessions`, 
 O primeiro teste deve confirmar acesso HTTPS às fontes a partir do compute do Databricks. O HTTP 200 observado no ambiente Codex e no runner do GitHub com cabeçalhos ajustados não garante o mesmo resultado no Databricks. Se uma fonte responder 403 ou 429, a falha aparece no log e na tabela `cinemark_requests`.
 
 O Job sincroniza com Delta apenas os registros alterados desde a última sincronização concluída. Mantém o SQLite e os CSVs no Volume como cópias de recuperação e inspeção. As requisições brutas ficam compactadas na coluna `body_gzip` de `cinemark_requests`.
+
+Se a coleta terminar e a primeira sincronização Delta falhar, o SQLite já terá sido salvo no Volume. Na execução seguinte, enquanto `delta_sync_state.json` não existir, o Job sincroniza esse banco sem repetir as requisições. Depois da sincronização bem-sucedida, volta ao modo de coleta normal.
+
+O limite padrão é de oito requisições por minuto por domínio. Em uma coleta com milhares de mapas de assentos brasileiros, esse limite pode produzir um ciclo de várias horas; agendar o Job a cada hora não garante uma observação horária de todas as sessões. Ajuste `--per-host-per-minute` apenas após medir o comportamento da fonte e os erros 429/403, ou reduza a frequência de atualização de cada sessão.

@@ -85,7 +85,7 @@ def merge_table(spark, name, frame, keys, count):
                 frame.alias("source"), condition
             ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
     else:
-        frame.write.format("delta").mode("errorifexists").saveAsTable(name)
+        frame.write.format("delta").mode("append").saveAsTable(name)
     logging.info("Delta %s: %s linhas sincronizadas", name, count)
 
 
@@ -130,16 +130,19 @@ def main():
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                             handlers=[logging.StreamHandler(), logging.FileHandler(log_path, encoding="utf-8")],
                             force=True)
-        db = Storage(db_path)
-        try:
-            http = HttpClient(db, args.per_host_per_minute, args.global_per_minute)
-            countries = [part.strip().upper() for part in args.countries.split(",") if part.strip()]
-            run_once(db, http, countries, 0,
-                     [part.strip() for part in args.us_movie_ids.split(",") if part.strip()], 4,
-                     skip_seatmaps=args.skip_seatmaps, mode=args.mode)
-            db.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        finally:
-            db.db.close()
+        if persistent_db.exists() and not state_file.exists():
+            logging.info("Sincronização inicial do SQLite existente; sem novas requisições neste ciclo")
+        else:
+            db = Storage(db_path)
+            try:
+                http = HttpClient(db, args.per_host_per_minute, args.global_per_minute)
+                countries = [part.strip().upper() for part in args.countries.split(",") if part.strip()]
+                run_once(db, http, countries, 0,
+                         [part.strip() for part in args.us_movie_ids.split(",") if part.strip()], 4,
+                         skip_seatmaps=args.skip_seatmaps, mode=args.mode)
+                db.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                db.db.close()
 
         exports = work / "exports"
         export(db_path, exports)

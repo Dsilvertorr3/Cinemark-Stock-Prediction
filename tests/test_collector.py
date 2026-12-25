@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from cinemark_collector.adapters import brasil, central_america, south_america, colombia, UsSeatParser, wanted
@@ -12,7 +12,7 @@ from cinemark_collector.combine import combine
 from cinemark_collector.export import price_columns
 from cinemark_collector.refresh import refresh_brazil, refresh_usa
 from cinemark_collector.http import HttpClient
-from cinemark_collector.databricks_job import volume_location, copy_persistent
+from cinemark_collector.databricks_job import volume_location, copy_persistent, merge_table
 
 
 class FakeHttp:
@@ -278,6 +278,14 @@ class CollectorTests(unittest.TestCase):
         copy_persistent(source, target)
         self.assertEqual(target.read_bytes(), b"sqlite snapshot")
         self.assertFalse(target.with_name("cinemark.db.pending").exists())
+
+    def test_databricks_creates_delta_table_with_supported_append_mode(self):
+        spark = Mock()
+        spark.catalog.tableExists.return_value = False
+        frame = Mock()
+        merge_table(spark, "`workspace`.`default`.`cinemark_prices`", frame, ("country",), 1)
+        frame.write.format.assert_called_once_with("delta")
+        frame.write.format.return_value.mode.assert_called_once_with("append")
 
 
 if __name__ == "__main__":
