@@ -113,7 +113,7 @@ class CollectorTests(unittest.TestCase):
              patch("cinemark_collector.__main__.south_america") as next_country:
             with self.assertLogs(level="ERROR") as logs:
                 run_once(self.db, http, ["BR", "AR"], 0, [], 4,
-                         at=datetime(2026, 1, 1, 4, tzinfo=timezone.utc))
+                         at=datetime(2026, 1, 1, 7, tzinfo=timezone.utc))
         next_country.assert_called_once()
         self.assertIn("falha simulada", " ".join(logs.output))
         self.assertEqual(self.db.db.execute("SELECT errors FROM runs").fetchone()[0], 1)
@@ -175,7 +175,7 @@ class CollectorTests(unittest.TestCase):
         http = Counters()
         def discovered(*args, **kwargs):
             http.requests += 1
-        at = datetime(2026, 1, 1, 4, tzinfo=timezone.utc)  # 01:00 em São Paulo
+        at = datetime(2026, 1, 1, 7, tzinfo=timezone.utc)  # 04:00 em São Paulo
         with patch("cinemark_collector.__main__.brasil", side_effect=discovered) as discover, \
              patch("cinemark_collector.__main__.refresh_brazil") as refresh:
             run_once(self.db, http, ["BR"], 0, [], 4, at=at)
@@ -183,7 +183,7 @@ class CollectorTests(unittest.TestCase):
         discover.assert_called_once()
         refresh.assert_called_once()
 
-    def test_auto_waits_until_one_am_in_each_country(self):
+    def test_auto_waits_until_four_am_in_each_country(self):
         class Counters:
             requests = 0
             errors = 0
@@ -195,12 +195,12 @@ class CollectorTests(unittest.TestCase):
              patch("cinemark_collector.__main__.refresh_brazil") as refresh_br, \
              patch("cinemark_collector.__main__.refresh_south") as refresh_ar:
             run_once(self.db, http, ["BR"], 0, [], 4,
-                     at=datetime(2026, 1, 1, 3, 59, tzinfo=timezone.utc))
+                     at=datetime(2026, 1, 1, 6, 59, tzinfo=timezone.utc))
             self.assertEqual((br.call_count, ar.call_count), (0, 0))
             run_once(self.db, http, ["BR", "BO"], 0, [], 4,
-                     at=datetime(2026, 1, 1, 4, tzinfo=timezone.utc))
+                     at=datetime(2026, 1, 1, 7, tzinfo=timezone.utc))
             run_once(self.db, http, ["BO"], 0, [], 4,
-                     at=datetime(2026, 1, 1, 5, tzinfo=timezone.utc))
+                     at=datetime(2026, 1, 1, 8, tzinfo=timezone.utc))
         self.assertEqual((br.call_count, ar.call_count), (1, 1))
         self.assertEqual((refresh_br.call_count, refresh_ar.call_count), (1, 1))
 
@@ -214,7 +214,7 @@ class CollectorTests(unittest.TestCase):
         with patch("cinemark_collector.__main__.central_america", side_effect=discovered) as discover, \
              patch("cinemark_collector.__main__.refresh_central") as refresh:
             run_once(self.db, http, ["CR", "PA"], 0, [], 4,
-                     at=datetime(2026, 1, 1, 6, tzinfo=timezone.utc))
+                     at=datetime(2026, 1, 1, 9, tzinfo=timezone.utc))
         discover.assert_called_once()
         self.assertEqual(discover.call_args.args[3], {"PA"})
         self.assertEqual(refresh.call_args.args[2], ["CR"])

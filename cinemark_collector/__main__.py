@@ -47,7 +47,7 @@ def run_once(db, http, countries, days_ahead, us_movie_ids, end_grace_hours, ski
         local_times = {m: (at or datetime.now(timezone.utc)).astimezone(ZoneInfo(timezone_name)) for m in markets}
         local_dates = {m: value.date().isoformat() for m, value in local_times.items()}
         daily = mode == "full" or (mode == "auto" and any(
-            value.hour >= 1 and not db.daily_collected(m, local_dates[m])
+            value.hour >= 4 and not db.daily_collected(m, local_dates[m])
             for m, value in local_times.items()))
         logging.info("%s %s (%s)", "Cadastro diário" if daily else "Disponibilidade", country, local_dates)
         errors_before = http.errors
