@@ -1,0 +1,96 @@
+name: Coleta Cinemark
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: cinemark-collector
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+      US_MOVIE_IDS: ${{ vars.US_MOVIE_IDS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restaurar último banco
+        shell: bash
+        run: |
+          mkdir -p data
+          artifact_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=cinemark-sqlite&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .id // empty')"
+          if [ -n "$artifact_id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/cinemark-sqlite.zip"
+            unzip -q "$RUNNER_TEMP/cinemark-sqlite.zip" -d data
+          fi
+
+      - name: Coletar sessões de hoje
+        id: collect
+        continue-on-error: true
+        shell: bash
+        run: |
+          python -m cinemark_collector \
+            --mode auto \
+            --countries BR,US,CR,SV,GT,HN,NI,PA,AR,BO,CL,PY,PE,CO \
+            --days-ahead 0 \
+            --us-movie-ids "$US_MOVIE_IDS" \
+            --db data/cinemark.db \
+            --log data/cinemark.log
+
+      - name: Exportar bases por país e consolidado
+        if: always()
+        shell: bash
+        run: |
+          if [ -f data/cinemark.db ]; then
+            python -m cinemark_collector.export --db data/cinemark.db --output-dir exports/consolidado
+            python - <<'PY'
+          import sqlite3
+          connection = sqlite3.connect('data/cinemark.db')
+          connection.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+          connection.close()
+          PY
+          fi
+
+      - name: Guardar banco e exports para o próximo ciclo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cinemark-sqlite
+          path: data/cinemark.db
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publicar CSVs para inspeção
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cinemark-exports
+          path: exports/consolidado/*.csv
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Publicar log de erros
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cinemark-log
+          path: data/cinemark.log*
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Reportar erro da coleta
+        if: steps.collect.outcome == 'failure'
+        run: exit 1
