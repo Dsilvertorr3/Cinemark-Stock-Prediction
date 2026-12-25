@@ -6,6 +6,15 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+BR_HOST = "br-www-frontend-ext-prod.cinemark.com.br"
+BR_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": "application/json, text/plain, */*",
+    "Origin": "https://www.cinemark.com.br",
+    "Referer": "https://www.cinemark.com.br/",
+}
+
 
 class FetchError(Exception):
     pass
@@ -34,7 +43,12 @@ class HttpClient:
             time.sleep(wait)
         self.next_slot[host] = time.monotonic() + self.interval
         self.global_next_slot = time.monotonic() + self.global_interval
-        request = Request(url, headers={"User-Agent": "CinemarkResearchCollector/0.1", "Accept": "application/json,text/html;q=0.9", **(headers or {})})
+        request_headers = {"User-Agent": "CinemarkResearchCollector/0.1",
+                           "Accept": "application/json,text/html;q=0.9"}
+        if host == BR_HOST:
+            request_headers.update(BR_HEADERS)
+        request_headers.update(headers or {})
+        request = Request(url, headers=request_headers)
         body = None
         status = None
         ctype = None

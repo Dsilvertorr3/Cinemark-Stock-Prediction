@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - .github/workflows/diagnose-cinemark-br.yml
+      - cinemark_collector/http.py
 
 permissions:
   contents: read
@@ -11,8 +12,9 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - name: Testar rotas públicas brasileiras
         shell: bash
         run: |
@@ -106,4 +108,22 @@ jobs:
                         f'cloudflare={b"Cloudflare" in body}', flush=True)
               except Exception as exc:
                   print(f'{label}_browser_headers: {type(exc).__name__}: {exc}', flush=True)
+          PY
+      - name: Validar coletor brasileiro em um cinema
+        shell: bash
+        run: |
+          python - <<'PY'
+          from cinemark_collector.adapters import brasil
+          from cinemark_collector.http import HttpClient
+          from cinemark_collector.storage import Storage
+
+          db = Storage('/tmp/cinemark-br-verification.db')
+          db.theater('BR', '662', 'Raposo Shopping', timezone_name='America/Sao_Paulo')
+          http = HttpClient(db)
+          brasil(http, db, 0, include_seatmaps=False)
+          sessions = db.db.execute("SELECT count(*) FROM sessions WHERE country='BR'").fetchone()[0]
+          prices = db.db.execute("SELECT count(*) FROM prices WHERE country='BR'").fetchone()[0]
+          print(f'BR verification: requests={http.requests}, errors={http.errors}, '
+                f'sessions={sessions}, prices={prices}', flush=True)
+          assert sessions > 0 and prices > 0 and http.errors == 0
           PY

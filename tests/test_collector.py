@@ -11,6 +11,7 @@ from cinemark_collector.__main__ import run_once
 from cinemark_collector.combine import combine
 from cinemark_collector.export import price_columns
 from cinemark_collector.refresh import refresh_brazil, refresh_usa
+from cinemark_collector.http import HttpClient
 
 
 class FakeHttp:
@@ -249,6 +250,20 @@ class CollectorTests(unittest.TestCase):
         }, self.db)
         central_america(http, self.db, 0, {"PA"})
         self.assertEqual(self.db.db.execute("SELECT country,theater_id FROM sessions").fetchone(), ("PA", "2209"))
+
+    def test_brazil_requests_use_headers_validated_on_github_runner(self):
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return b'{}'
+        with patch("cinemark_collector.http.urlopen", return_value=Response()) as urlopen:
+            HttpClient(self.db).get("BR", "https://br-www-frontend-ext-prod.cinemark.com.br/bff-api/v1/states")
+        headers = {key.lower(): value for key, value in urlopen.call_args.args[0].header_items()}
+        self.assertEqual(headers["origin"], "https://www.cinemark.com.br")
+        self.assertEqual(headers["referer"], "https://www.cinemark.com.br/")
+        self.assertIn("Mozilla/5.0", headers["user-agent"])
 
 
 if __name__ == "__main__":
