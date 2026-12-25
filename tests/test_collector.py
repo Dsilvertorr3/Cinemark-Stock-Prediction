@@ -13,7 +13,7 @@ from cinemark_collector.__main__ import run_once
 from cinemark_collector.combine import combine
 from cinemark_collector.export import price_columns
 from cinemark_collector.refresh import refresh_brazil, refresh_usa, today_sessions
-from cinemark_collector.http import HttpClient
+from cinemark_collector.http import FetchError, HttpClient
 from cinemark_collector.databricks_job import volume_location, copy_persistent, merge_table
 
 
@@ -22,8 +22,9 @@ class FakeHttp:
         self.responses = responses
         self.db = db
         self.calls = []
+        self.blocked_hosts = set()
 
-    def get(self, country, url, params=None, headers=None, json_body=True):
+    def get(self, country, url, params=None, headers=None, json_body=True, allow_not_found=False):
         self.calls.append((country, url, params or {}))
         key = url.rsplit("/", 1)[-1]
         if key not in self.responses:
@@ -311,7 +312,45 @@ class CollectorTests(unittest.TestCase):
             result, _ = client.get("AR", "https://example.com/data")
         self.assertEqual(result, {})
         self.assertEqual((client.requests, client.errors, urlopen.call_count), (2, 0, 2))
+        self.assertEqual(client.host_intervals["example.com"], 2.0)
         sleep.assert_called()
+
+    def test_us_missing_map_is_recorded_without_failing_schedule(self):
+        class MissingMap(HTTPError):
+            pass
+        missing = MissingMap("https://www.cinemark.com/TicketSeatMap/", 404, "Not Found",
+                             {"Content-Type": "text/html"}, BytesIO(b""))
+        client = HttpClient(self.db, host_limits={"www.cinemark.com": 20})
+        self.assertEqual(client.host_intervals["www.cinemark.com"], 3.0)
+        with patch("cinemark_collector.http.urlopen", side_effect=missing):
+            result, request_id = client.get("US", "https://www.cinemark.com/TicketSeatMap/",
+                                            json_body=False, allow_not_found=True)
+        self.assertIsNone(result)
+        self.assertIsNotNone(request_id)
+        self.assertEqual((client.requests, client.errors), (1, 0))
+
+    def test_us_404_after_429_pauses_host(self):
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return b'{}'
+
+        url = "https://www.cinemark.com/TicketSeatMap/"
+        throttled = HTTPError(url, 429, "Too Many Requests", {"Retry-After": "1"}, BytesIO(b""))
+        missing = lambda: HTTPError(url, 404, "Not Found", {}, BytesIO(b""))
+        client = HttpClient(self.db, host_limits={"www.cinemark.com": 20})
+        with patch("cinemark_collector.http.urlopen",
+                   side_effect=[throttled, Response(), missing(), missing(), missing()]), \
+             patch("cinemark_collector.http.time.sleep"):
+            client.get("US", url)
+            client.get("US", url, allow_not_found=True)
+            client.get("US", url, allow_not_found=True)
+            with self.assertRaises(FetchError):
+                client.get("US", url, allow_not_found=True)
+        self.assertIn("www.cinemark.com", client.blocked_hosts)
+        self.assertEqual(client.errors, 1)
 
     def test_databricks_volume_path_and_snapshot_copy(self):
         path, catalog, schema = volume_location("/Volumes/main/default/cinemark")

@@ -49,9 +49,10 @@ class UsSeatParser(HTMLParser):
             self.unavailable += 1
 
 
-def safe_get(http, country, url, params=None, headers=None, json_body=True):
+def safe_get(http, country, url, params=None, headers=None, json_body=True, allow_not_found=False):
     try:
-        return http.get(country, url, params, headers, json_body=json_body)
+        return http.get(country, url, params, headers, json_body=json_body,
+                        allow_not_found=allow_not_found)
     except FetchError as exc:
         logging.error("Fonte %s falhou em %s: %s", country, url, exc)
         return None, None
@@ -266,7 +267,10 @@ def usa(http, db, days_ahead, movie_ids):
             tz = value(theater, "timeZone")
             db.theater("US", tid, value(theater, "theaterName"), value(theater, "city"), tz, status="Open", raw=theater)
         theaters = db.theaters_recent("US")
+    map_attempts = map_successes = 0
     for tid, _, _, tz, _ in theaters:
+        if "www.cinemark.com" in http.blocked_hosts:
+            break
         for offset in range(days_ahead + 1):
             day = (datetime.now(ZoneInfo(tz or "UTC")).date() + timedelta(days=offset)).isoformat()
             schedule, req_id = safe_get(http, "US", f"https://www.cinemark.com/papi/theaters/{tid}/showtimes",
@@ -290,6 +294,8 @@ def usa(http, db, days_ahead, movie_ids):
                     continue
                 for print_type in value(movie, "showtimesByPrintType") or []:
                     for session in value(print_type, "showtimes") or []:
+                        if "www.cinemark.com" in http.blocked_hosts:
+                            break
                         sid = value(session, "id")
                         start = value(session, "startTime")
                         if sid is None or not wanted(start, tz, days_ahead):
@@ -307,11 +313,13 @@ def usa(http, db, days_ahead, movie_ids):
                                 local_start = dt.astimezone(ZoneInfo(tz)).replace(tzinfo=None).isoformat()
                         except ValueError:
                             pass
+                        map_attempts += 1
                         html, map_req = safe_get(http, "US", "https://www.cinemark.com/TicketSeatMap/",
                             {"cinemarkMovieId": mid, "linkedShowtimeId": "", "showtime": local_start,
-                             "showtimeId": sid, "theaterId": tid}, json_body=False)
+                             "showtimeId": sid, "theaterId": tid}, json_body=False, allow_not_found=True)
                         if html is None:
                             continue
+                        map_successes += 1
                         parser = UsSeatParser(sid)
                         parser.feed(html)
                         if parser.available + parser.unavailable:
@@ -332,3 +340,7 @@ def usa(http, db, days_ahead, movie_ids):
                                          base=as_money(value(ticket, "listPrice")),
                                          fee=as_money(value(ticket, "ticketFee")),
                                          total=as_money(value(ticket, "listPriceWithFee")), raw=ticket)
+    logging.info("US: %s mapas obtidos de %s tentativas", map_successes, map_attempts)
+    if map_attempts and not map_successes:
+        http.errors += 1
+        logging.error("US: nenhum mapa de assentos disponível; cadastro diário será repetido")

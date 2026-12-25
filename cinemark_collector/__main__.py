@@ -83,13 +83,16 @@ def main():
                         help="auto = cadastro uma vez ao dia e só assentos livres nos ciclos seguintes")
     parser.add_argument("--skip-seatmaps", action="store_true", help="No Brasil, prioriza sessões e preços sem consultar mapas")
     parser.add_argument("--per-host-per-minute", type=float, default=60)
+    parser.add_argument("--us-per-minute", type=float, default=20,
+                        help="Limite inicial por minuto para www.cinemark.com")
     parser.add_argument("--global-per-minute", type=float, default=80)
     parser.add_argument("--end-grace-hours", type=float, default=4)
     parser.add_argument("--us-movie-ids", default="", help="IDs separados por vírgulas; alternativa para falha da rota por cinema dos EUA")
     parser.add_argument("--loop", action="store_true", help="Repetir a cada 60 minutos")
     parser.add_argument("--interval-minutes", type=int, default=60)
     args = parser.parse_args()
-    if args.days_ahead < 0 or args.per_host_per_minute <= 0 or args.global_per_minute <= 0 or args.interval_minutes <= 0:
+    if (args.days_ahead < 0 or args.per_host_per_minute <= 0 or args.us_per_minute <= 0
+            or args.global_per_minute <= 0 or args.interval_minutes <= 0):
         parser.error("Dias, intervalo e limite de requisições devem ser válidos")
     if args.mode == "auto" and args.days_ahead:
         parser.error("O modo auto consulta somente hoje; use --mode full para uma coleta futura pontual")
@@ -105,7 +108,8 @@ def main():
     console_handler.setFormatter(formatter)
     logging.basicConfig(level=logging.INFO, handlers=[file_handler, console_handler], force=True)
     db = Storage(args.db)
-    http = HttpClient(db, args.per_host_per_minute, args.global_per_minute)
+    http = HttpClient(db, args.per_host_per_minute, args.global_per_minute,
+                      host_limits={"www.cinemark.com": args.us_per_minute})
     movie_ids = [x.strip() for x in args.us_movie_ids.split(",") if x.strip()]
     while True:
         started = time.monotonic()

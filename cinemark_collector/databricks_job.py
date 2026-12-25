@@ -105,6 +105,7 @@ def main():
     parser.add_argument("--skip-seatmaps", action="store_true")
     parser.add_argument("--us-movie-ids", default="")
     parser.add_argument("--per-host-per-minute", type=float, default=60)
+    parser.add_argument("--us-per-minute", type=float, default=20)
     parser.add_argument("--global-per-minute", type=float, default=80)
     args = parser.parse_args()
     volume, catalog, schema = volume_location(args.volume_path)
@@ -135,7 +136,8 @@ def main():
         else:
             db = Storage(db_path)
             try:
-                http = HttpClient(db, args.per_host_per_minute, args.global_per_minute)
+                http = HttpClient(db, args.per_host_per_minute, args.global_per_minute,
+                                  host_limits={"www.cinemark.com": args.us_per_minute})
                 countries = [part.strip().upper() for part in args.countries.split(",") if part.strip()]
                 run_once(db, http, countries, 0,
                          [part.strip() for part in args.us_movie_ids.split(",") if part.strip()], 4,
