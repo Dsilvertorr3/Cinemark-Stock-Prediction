@@ -1,6 +1,9 @@
 name: Coleta Cinemark
 
 on:
+  push:
+    paths:
+      - .github/workflows/collect-cinemark.yml
   schedule:
     - cron: '0 * * * *'
   workflow_dispatch:
@@ -42,13 +45,19 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          python -m cinemark_collector \
-            --mode auto \
-            --countries BR,US,CR,SV,GT,HN,NI,PA,AR,BO,CL,PY,PE,CO \
-            --days-ahead 0 \
-            --us-movie-ids "$US_MOVIE_IDS" \
-            --db data/cinemark.db \
-            --log data/cinemark.log
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python -m cinemark_collector \
+              --mode full --countries BR --days-ahead 0 --skip-seatmaps \
+              --db data/cinemark.db --log data/cinemark.log
+          else
+            python -m cinemark_collector \
+              --mode auto \
+              --countries BR,US,CR,SV,GT,HN,NI,PA,AR,BO,CL,PY,PE,CO \
+              --days-ahead 0 \
+              --us-movie-ids "$US_MOVIE_IDS" \
+              --db data/cinemark.db \
+              --log data/cinemark.log
+          fi
 
       - name: Exportar bases por país e consolidado
         if: always()
