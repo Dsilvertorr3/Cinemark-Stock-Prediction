@@ -104,7 +104,7 @@ def main():
     parser.add_argument("--mode", choices=("auto", "full", "refresh"), default="auto")
     parser.add_argument("--skip-seatmaps", action="store_true")
     parser.add_argument("--us-movie-ids", default="")
-    parser.add_argument("--per-host-per-minute", type=float, default=8)
+    parser.add_argument("--per-host-per-minute", type=float, default=60)
     parser.add_argument("--global-per-minute", type=float, default=80)
     args = parser.parse_args()
     volume, catalog, schema = volume_location(args.volume_path)

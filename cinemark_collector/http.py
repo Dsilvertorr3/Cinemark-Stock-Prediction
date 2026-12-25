@@ -21,7 +21,7 @@ class FetchError(Exception):
 
 
 class HttpClient:
-    def __init__(self, storage, per_host_per_minute=8, global_per_minute=80, timeout=20):
+    def __init__(self, storage, per_host_per_minute=60, global_per_minute=80, timeout=20):
         self.storage = storage
         self.interval = 60 / per_host_per_minute
         self.global_interval = 60 / global_per_minute
@@ -38,50 +38,54 @@ class HttpClient:
         host = urlsplit(url).netloc
         if host in self.blocked_hosts:
             raise FetchError(f"Fonte {host} pausada após HTTP 403")
-        wait = max(self.next_slot[host], self.global_next_slot) - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        self.next_slot[host] = time.monotonic() + self.interval
-        self.global_next_slot = time.monotonic() + self.global_interval
         request_headers = {"User-Agent": "CinemarkResearchCollector/0.1",
                            "Accept": "application/json,text/html;q=0.9"}
         if host == BR_HOST:
             request_headers.update(BR_HEADERS)
         request_headers.update(headers or {})
         request = Request(url, headers=request_headers)
-        body = None
-        status = None
-        ctype = None
-        error = None
-        retry_after = None
-        try:
-            with urlopen(request, timeout=self.timeout) as response:
-                status = response.status
-                ctype = response.headers.get("Content-Type")
-                body = response.read()
-        except HTTPError as exc:
-            status = exc.code
-            ctype = exc.headers.get("Content-Type")
-            body = exc.read()
-            retry_after = exc.headers.get("Retry-After")
-            error = f"HTTP {status}"
-        except (URLError, TimeoutError, OSError) as exc:
-            error = str(exc)
-        request_id = self.storage.request(country, url, status, error, ctype, body)
-        self.requests += 1
-        if error:
-            self.errors += 1
-            logging.warning("%s %s: %s", country, url, error)
+        for attempt in range(3):
+            wait = max(self.next_slot[host], self.global_next_slot) - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self.next_slot[host] = time.monotonic() + self.interval
+            self.global_next_slot = time.monotonic() + self.global_interval
+            body = None
+            status = None
+            ctype = None
+            error = None
+            retry_after = None
+            try:
+                with urlopen(request, timeout=self.timeout) as response:
+                    status = response.status
+                    ctype = response.headers.get("Content-Type")
+                    body = response.read()
+            except HTTPError as exc:
+                status = exc.code
+                ctype = exc.headers.get("Content-Type")
+                body = exc.read()
+                retry_after = exc.headers.get("Retry-After")
+                error = f"HTTP {status}"
+            except (URLError, TimeoutError, OSError) as exc:
+                error = str(exc)
+            request_id = self.storage.request(country, url, status, error, ctype, body)
+            self.requests += 1
             if status == 429:
                 delay = int(retry_after) if retry_after and retry_after.isdigit() else 60
                 self.next_slot[host] = max(self.next_slot[host], time.monotonic() + delay)
-            elif status == 403:
-                self.blocked_hosts.add(host)
-            raise FetchError(error)
-        if json_body:
-            try:
-                return json.loads(body), request_id
-            except (ValueError, TypeError) as exc:
+                if attempt < 2:
+                    logging.warning("%s %s: HTTP 429, nova tentativa após %ss", country, url, delay)
+                    continue
+            if error:
                 self.errors += 1
-                raise FetchError(f"JSON inválido em {url}: {exc}") from exc
-        return body.decode("utf-8", errors="replace"), request_id
+                logging.warning("%s %s: %s", country, url, error)
+                if status == 403:
+                    self.blocked_hosts.add(host)
+                raise FetchError(error)
+            if json_body:
+                try:
+                    return json.loads(body), request_id
+                except (ValueError, TypeError) as exc:
+                    self.errors += 1
+                    raise FetchError(f"JSON inválido em {url}: {exc}") from exc
+            return body.decode("utf-8", errors="replace"), request_id

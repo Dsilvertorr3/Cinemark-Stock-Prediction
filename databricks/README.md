@@ -12,7 +12,7 @@ SELECT current_catalog() AS catalogo, current_schema() AS esquema;
 
 Se `default.cinemark` já foi criado com sucesso, ele é o Volume `cinemark` no esquema `default` do catálogo ativo. Caso contrário, execute `CREATE VOLUME IF NOT EXISTS default.cinemark;` com o catálogo correto selecionado. Substitua `<catalogo>` abaixo pelo valor retornado por `current_catalog()`.
 
-Em **Catalog Explorer → <catalogo> → default → Volumes → cinemark**, use **Upload files** para enviar o `cinemark.db` mais recente, baixado do artefato `cinemark-sqlite` da última execução do GitHub Actions. O destino precisa ser `/Volumes/<catalogo>/default/cinemark/cinemark.db`. O arquivo deve ficar na raiz do Volume, não dentro de uma pasta adicional. Sem ele, o Job inicia uma base vazia. Depois de validar a primeira execução do Databricks, desative o agendamento antigo do GitHub Actions para evitar duas coletas independentes.
+Em **Catalog Explorer → <catalogo> → default → Volumes → cinemark**, use **Upload files** para enviar o `cinemark.db` mais recente, baixado do artefato `cinemark-sqlite` da última execução do GitHub Actions. O destino precisa ser `/Volumes/<catalogo>/default/cinemark/cinemark.db`. O arquivo deve ficar na raiz do Volume, não dentro de uma pasta adicional. Sem ele, o Job inicia uma base vazia. O disparo automático do GitHub Actions foi desativado para evitar duas coletas independentes; ele continua disponível para acionamento manual.
 
 ## 2. Criar um Job
 
@@ -61,4 +61,4 @@ O Job sincroniza com Delta apenas os registros alterados desde a última sincron
 
 Se a coleta terminar e a primeira sincronização Delta falhar, o SQLite já terá sido salvo no Volume. Na execução seguinte, enquanto `delta_sync_state.json` não existir, o Job sincroniza esse banco sem repetir as requisições. Depois da sincronização bem-sucedida, volta ao modo de coleta normal.
 
-O limite padrão é de oito requisições por minuto por domínio. Em uma coleta com milhares de mapas de assentos brasileiros, esse limite pode produzir um ciclo de várias horas; agendar o Job a cada hora não garante uma observação horária de todas as sessões. Ajuste `--per-host-per-minute` apenas após medir o comportamento da fonte e os erros 429/403, ou reduza a frequência de atualização de cada sessão.
+O limite padrão é de sessenta requisições por minuto por domínio, com teto global de oitenta por minuto. Na execução anterior, 2.313 requisições levaram cerca de 4h48 com o limite de oito por minuto. Com o novo limite, o piso teórico é de aproximadamente 39 minutos, mas latência, sincronização Delta e respostas 429/403 podem aumentar o tempo. Monitore `cinemark_requests` e `cinemark_runs` na primeira execução com essa taxa.

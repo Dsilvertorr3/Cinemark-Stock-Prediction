@@ -1,8 +1,10 @@
 import tempfile
 import unittest
+from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 from cinemark_collector.adapters import brasil, central_america, south_america, colombia, UsSeatParser, wanted
@@ -265,6 +267,24 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(headers["origin"], "https://www.cinemark.com.br")
         self.assertEqual(headers["referer"], "https://www.cinemark.com.br/")
         self.assertIn("Mozilla/5.0", headers["user-agent"])
+
+    def test_http_client_uses_sixty_per_minute_and_retries_429(self):
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return b'{}'
+        throttled = HTTPError("https://example.com/data", 429, "Too Many Requests",
+                              {"Content-Type": "application/json", "Retry-After": "1"}, BytesIO(b'{}'))
+        client = HttpClient(self.db)
+        self.assertEqual(client.interval, 1.0)
+        with patch("cinemark_collector.http.urlopen", side_effect=[throttled, Response()]) as urlopen, \
+             patch("cinemark_collector.http.time.sleep") as sleep:
+            result, _ = client.get("AR", "https://example.com/data")
+        self.assertEqual(result, {})
+        self.assertEqual((client.requests, client.errors, urlopen.call_count), (2, 0, 2))
+        sleep.assert_called()
 
     def test_databricks_volume_path_and_snapshot_copy(self):
         path, catalog, schema = volume_location("/Volumes/main/default/cinemark")

@@ -82,7 +82,7 @@ def main():
     parser.add_argument("--mode", choices=("auto", "full", "refresh"), default="auto",
                         help="auto = cadastro uma vez ao dia e só assentos livres nos ciclos seguintes")
     parser.add_argument("--skip-seatmaps", action="store_true", help="No Brasil, prioriza sessões e preços sem consultar mapas")
-    parser.add_argument("--per-host-per-minute", type=float, default=8)
+    parser.add_argument("--per-host-per-minute", type=float, default=60)
     parser.add_argument("--global-per-minute", type=float, default=80)
     parser.add_argument("--end-grace-hours", type=float, default=4)
     parser.add_argument("--us-movie-ids", default="", help="IDs separados por vírgulas; exigidos para coletar sessões dos EUA")
