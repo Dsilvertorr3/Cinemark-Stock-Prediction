@@ -27,7 +27,7 @@ Em **Workflows → Jobs → Create Job**, configure:
 | Branch | `main` |
 | Tipo de tarefa | Python script |
 | Arquivo | `databricks/collect_job.py` |
-| Parâmetros | `--volume-path` e `/Volumes/<catalogo>/default/cinemark` |
+| Parâmetros | Pode deixar vazio se o Volume for `/Volumes/workspace/default/cinemark`; caso contrário, use `--volume-path` e o caminho correto como dois argumentos da tarefa Python |
 | Compute | Serverless Jobs, se disponível; caso contrário, um cluster com Unity Catalog, PySpark e Delta |
 | Máximo de execuções simultâneas | `1` |
 | Timeout | pelo menos `6 horas` para a primeira coleta completa |

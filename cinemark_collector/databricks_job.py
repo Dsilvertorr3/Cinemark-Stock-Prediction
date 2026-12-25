@@ -98,7 +98,8 @@ def copy_persistent(source, target):
 
 def main():
     parser = argparse.ArgumentParser(description="Coleta Cinemark em Databricks")
-    parser.add_argument("--volume-path", required=True)
+    parser.add_argument("--volume-path", default=os.environ.get(
+        "CINEMARK_VOLUME_PATH", "/Volumes/workspace/default/cinemark"))
     parser.add_argument("--countries", default="BR,US,CR,SV,GT,HN,NI,PA,AR,BO,CL,PY,PE,CO")
     parser.add_argument("--mode", choices=("auto", "full", "refresh"), default="auto")
     parser.add_argument("--skip-seatmaps", action="store_true")
