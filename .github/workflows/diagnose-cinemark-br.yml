@@ -72,14 +72,38 @@ jobs:
               'Origin': 'https://www.cinemark.com.br',
               'Referer': 'https://www.cinemark.com.br/',
           }
-          try:
-              with urllib.request.urlopen(urllib.request.Request(urls['states'], headers=browser_headers), timeout=20) as response:
-                  body = response.read()
-                  print(f'states_browser_headers: HTTP {response.status}, {len(body)} bytes', flush=True)
-          except urllib.error.HTTPError as exc:
-              body = exc.read()
-              print(f'states_browser_headers: HTTP {exc.code}, {len(body)} bytes, '
-                    f'cloudflare={b"Cloudflare" in body}', flush=True)
-          except Exception as exc:
-              print(f'states_browser_headers: {type(exc).__name__}: {exc}', flush=True)
+          for label in ('states', 'theaters', 'sessions', 'prices'):
+              if label not in urls:
+                  continue
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(urls[label], headers=browser_headers), timeout=20) as response:
+                      body = response.read()
+                      print(f'{label}_browser_headers: HTTP {response.status}, {len(body)} bytes', flush=True)
+                      if label == 'sessions' and 'prices' not in urls:
+                          payload = json.loads(body)
+                          movies = (payload.get('dataResult') or {}).get('movies') or []
+                          for movie in movies:
+                              mid = (movie.get('movie') or {}).get('id')
+                              if not mid:
+                                  continue
+                              for day in movie.get('dates') or []:
+                                  for room in day.get('rooms') or []:
+                                      for session in room.get('sessions') or []:
+                                          if str(session.get('date', '')).startswith(today):
+                                              params = urllib.parse.urlencode({
+                                                  'movieId': mid, 'theaterId': 662, 'sessionDate': today})
+                                              urls['prices'] = base + '/v1/ticketTypes/priceTable?' + params
+                                              break
+                                      if 'prices' in urls:
+                                          break
+                                  if 'prices' in urls:
+                                      break
+                              if 'prices' in urls:
+                                  break
+              except urllib.error.HTTPError as exc:
+                  body = exc.read()
+                  print(f'{label}_browser_headers: HTTP {exc.code}, {len(body)} bytes, '
+                        f'cloudflare={b"Cloudflare" in body}', flush=True)
+              except Exception as exc:
+                  print(f'{label}_browser_headers: {type(exc).__name__}: {exc}', flush=True)
           PY
