@@ -32,7 +32,7 @@ Em **Workflows → Jobs → Create Job**, configure:
 | Máximo de execuções simultâneas | `1` |
 | Timeout | pelo menos `6 horas` para a primeira coleta completa |
 
-Configure um agendamento horário em UTC, com expressão Quartz `0 0 * * * ?`. O modo `auto` cadastra as sessões de cada país a partir das 04:00 no horário local e atualiza os assentos nas execuções seguintes. Um ciclo que ultrapasse uma hora atrasa a próxima execução; o Databricks pode enfileirar ou pular disparos conforme a configuração do Job.
+Configure o agendamento a cada quatro horas, ancorado às 05:00 no fuso `America/Sao_Paulo`: 01:00, 05:00, 09:00, 13:00, 17:00 e 21:00. A expressão Quartz é `0 0 1,5,9,13,17,21 * * ?`. O modo `auto` cadastra as sessões de cada país na primeira execução após as 04:00 no horário local e atualiza os assentos livres nas seguintes. A atualização consulta todas as sessões cadastradas para o dia local, mesmo após o horário de início; a fonte pode deixar de retornar dados. Um ciclo que ultrapasse o próximo horário atrasa ou pula a execução conforme a configuração do Job. Às 01:00, o Brasil já está no dia seguinte e não revisita sessões do dia anterior.
 
 Nos EUA, o Job descobre filmes e sessões pela programação de cada cinema, sem parâmetros adicionais. `--us-movie-ids` só é necessário como alternativa se essa rota falhar. Para uma coleta pontual de diagnóstico, acrescente `--countries BR --mode full --skip-seatmaps` e retire esses parâmetros após o teste. O parâmetro `--skip-seatmaps` não consulta a disponibilidade brasileira nessa execução.
 
@@ -58,6 +58,7 @@ O Job cria `cinemark_theaters`, `cinemark_theater_movies`, `cinemark_sessions`, 
 O primeiro teste deve confirmar acesso HTTPS às fontes a partir do compute do Databricks. O HTTP 200 observado no ambiente Codex e no runner do GitHub com cabeçalhos ajustados não garante o mesmo resultado no Databricks. Se uma fonte responder 403 ou 429, a falha aparece no log e na tabela `cinemark_requests`.
 
 O Job sincroniza com Delta apenas os registros alterados desde a última sincronização concluída. Mantém o SQLite e os CSVs no Volume como cópias de recuperação e inspeção. As requisições brutas ficam compactadas na coluna `body_gzip` de `cinemark_requests`.
+
 
 Se a coleta terminar e a primeira sincronização Delta falhar, o SQLite já terá sido salvo no Volume. Na execução seguinte, enquanto `delta_sync_state.json` não existir, o Job sincroniza esse banco sem repetir as requisições. Depois da sincronização bem-sucedida, volta ao modo de coleta normal.
 

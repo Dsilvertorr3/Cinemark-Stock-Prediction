@@ -41,6 +41,7 @@ class Storage:
             PRIMARY KEY(country, theater_id, session_id)
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(status, starts_at);
+        CREATE INDEX IF NOT EXISTS idx_sessions_country_start ON sessions(country, starts_at);
         CREATE TABLE IF NOT EXISTS session_observations (
             id INTEGER PRIMARY KEY, country TEXT NOT NULL, theater_id TEXT NOT NULL,
             session_id TEXT NOT NULL, observed_at TEXT NOT NULL,

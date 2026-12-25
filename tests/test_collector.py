@@ -12,7 +12,7 @@ from cinemark_collector.storage import Storage
 from cinemark_collector.__main__ import run_once
 from cinemark_collector.combine import combine
 from cinemark_collector.export import price_columns
-from cinemark_collector.refresh import refresh_brazil, refresh_usa
+from cinemark_collector.refresh import refresh_brazil, refresh_usa, today_sessions
 from cinemark_collector.http import HttpClient
 from cinemark_collector.databricks_job import volume_location, copy_persistent, merge_table
 
@@ -187,6 +187,17 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.db.db.execute("""SELECT available,blocked,occupied,capacity,movie_title,room
             FROM sessions WHERE country='BR'""").fetchone(), (2, 2, 4, 16, "Filme", "2"))
         self.assertEqual(len(http.calls), 1)
+
+    def test_refresh_keeps_earlier_sessions_of_local_day(self):
+        local_now = datetime.now(ZoneInfo("America/Sao_Paulo"))
+        self.db.theater("BR", "662", timezone_name="America/Sao_Paulo")
+        for sid, start in (("early", local_now.replace(hour=0, minute=0, second=0, microsecond=0)),
+                           ("yesterday", local_now - timedelta(days=1))):
+            self.db.session("BR", "662", sid, starts_at=start.astimezone(timezone.utc).isoformat())
+        self.db.db.execute("UPDATE sessions SET status='ended' WHERE session_id='early'")
+        self.db.db.commit()
+        self.assertEqual([row[1] for row in today_sessions(self.db, "BR", "America/Sao_Paulo")], ["early"])
+
 
     def test_auto_discovers_once_then_refreshes(self):
         class Counters:

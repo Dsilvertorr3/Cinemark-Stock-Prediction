@@ -1,7 +1,7 @@
 """Atualização de assentos livres para sessões já cadastradas do dia local."""
 import json
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .adapters import BR, CA, CO, COMPANY_ID, SOUTH, CA_TIMEZONES, safe_get
@@ -10,10 +10,13 @@ from .util import as_int, value
 
 def today_sessions(db, country, default_tz, end_grace_hours=4):
     now = datetime.now(ZoneInfo(default_tz))
+    # O limite UTC reduz a leitura do histórico; a data local de cada cinema
+    # é verificada abaixo. Uma sessão de hoje pode continuar consultável após o início.
+    earliest_utc = (now.astimezone(timezone.utc) - timedelta(days=1)).isoformat()
     rows = db.db.execute("""SELECT s.theater_id,s.session_id,s.movie_id,s.starts_at,s.source_json,
         COALESCE(t.timezone,?) FROM sessions s LEFT JOIN theaters t
         ON s.country=t.country AND s.theater_id=t.theater_id
-        WHERE s.country=? AND s.status='active'""", (default_tz, country))
+        WHERE s.country=? AND s.starts_at>=?""", (default_tz, country, earliest_utc))
     selected = []
     for theater_id, sid, mid, starts_at, raw, tz in rows:
         if not starts_at:
@@ -23,7 +26,7 @@ def today_sessions(db, country, default_tz, end_grace_hours=4):
             local_now = now.astimezone(ZoneInfo(tz))
         except (ValueError, KeyError):
             continue
-        if start.date() == local_now.date() and start >= local_now - timedelta(hours=end_grace_hours):
+        if start.date() == local_now.date():
             selected.append((theater_id, sid, mid, raw))
     return selected
 
