@@ -1,0 +1,67 @@
+name: Diagnóstico Cinemark BR
+
+on:
+  push:
+    paths:
+      - .github/workflows/diagnose-cinemark-br.yml
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Testar rotas públicas brasileiras
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          base = 'https://br-www-frontend-ext-prod.cinemark.com.br/bff-api'
+          headers = {'User-Agent': 'CinemarkResearchCollector/0.1',
+                     'Accept': 'application/json,text/html;q=0.9'}
+          today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
+          urls = {
+              'states': base + '/v1/states',
+              'theaters': base + '/v1/theaters?cityId=9668',
+              'sessions': base + '/v1/sessions/movie?theaterId=662',
+          }
+          for label in ('states', 'theaters', 'sessions', 'prices'):
+              if label not in urls:
+                  continue
+              url = urls[label]
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as response:
+                      body = response.read()
+                      print(f'{label}: HTTP {response.status}, {len(body)} bytes, '
+                            f'{response.headers.get("Content-Type")}', flush=True)
+                      if label == 'sessions':
+                          try:
+                              payload = json.loads(body)
+                              movies = (payload.get('dataResult') or {}).get('movies') or []
+                              for movie in movies:
+                                  mid = (movie.get('movie') or {}).get('id')
+                                  for day in movie.get('dates') or []:
+                                      for room in day.get('rooms') or []:
+                                          for session in room.get('sessions') or []:
+                                              if mid and str(session.get('date', '')).startswith(today):
+                                                  params = urllib.parse.urlencode({
+                                                      'movieId': mid, 'theaterId': 662, 'sessionDate': today})
+                                                  urls['prices'] = base + '/v1/ticketTypes/priceTable?' + params
+                                                  raise StopIteration
+                          except StopIteration:
+                              pass
+              except urllib.error.HTTPError as exc:
+                  body = exc.read()
+                  print(f'{label}: HTTP {exc.code}, {len(body)} bytes, '
+                        f'{exc.headers.get("Content-Type")}, cloudflare={b"Cloudflare" in body}', flush=True)
+              except Exception as exc:
+                  print(f'{label}: {type(exc).__name__}: {exc}', flush=True)
+          PY
