@@ -34,7 +34,7 @@ Em **Workflows → Jobs → Create Job**, configure:
 
 Configure um agendamento horário em UTC, com expressão Quartz `0 0 * * * ?`. O modo `auto` cadastra as sessões de cada país a partir das 04:00 no horário local e atualiza os assentos nas execuções seguintes. Um ciclo que ultrapasse uma hora atrasa a próxima execução; o Databricks pode enfileirar ou pular disparos conforme a configuração do Job.
 
-Para os EUA, acrescente `--us-movie-ids` e uma lista atual de IDs separados por vírgulas. Sem essa lista, o coletor cadastra apenas os cinemas americanos. Para uma coleta pontual de diagnóstico, acrescente `--countries BR --mode full --skip-seatmaps` e retire esses parâmetros após o teste. O parâmetro `--skip-seatmaps` não consulta a disponibilidade brasileira nessa execução.
+Nos EUA, o Job descobre filmes e sessões pela programação de cada cinema, sem parâmetros adicionais. `--us-movie-ids` só é necessário como alternativa se essa rota falhar. Para uma coleta pontual de diagnóstico, acrescente `--countries BR --mode full --skip-seatmaps` e retire esses parâmetros após o teste. O parâmetro `--skip-seatmaps` não consulta a disponibilidade brasileira nessa execução.
 
 ## 3. Conferir o resultado
 

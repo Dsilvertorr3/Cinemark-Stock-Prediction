@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
-from cinemark_collector.adapters import brasil, central_america, south_america, colombia, UsSeatParser, wanted
+from cinemark_collector.adapters import brasil, central_america, south_america, colombia, usa, UsSeatParser, wanted
 from cinemark_collector.storage import Storage
 from cinemark_collector.__main__ import run_once
 from cinemark_collector.combine import combine
@@ -107,6 +107,22 @@ class CollectorTests(unittest.TestCase):
                     '<button id="row1col2" showtimeId="559258" available="False"></button>'
                     '<button id="row1col3" showtimeId="other" available="False"></button>')
         self.assertEqual((parser.available, parser.unavailable), (1, 1))
+
+    def test_us_discovers_sessions_without_movie_ids(self):
+        start = datetime.now(ZoneInfo("America/Chicago")).replace(
+            hour=15, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+        self.db.theater("US", "31", "San Antonio", timezone_name="America/Chicago")
+        http = FakeHttp({
+            "showtimes": [{"cinemarkMovieId": 110907, "movieTitle": "Filme",
+                           "showtimesByPrintType": [{"printTypeName": "Standard", "showtimes": [
+                               {"id": 559258, "startTime": start, "seatsAvailable": 30, "totalSeats": 60}]}]}],
+            "": '<button id="row1col1" showtimeId="559258" available="True"></button>',
+        }, self.db)
+        usa(http, self.db, 0, [])
+        self.assertEqual(self.db.db.execute(
+            "SELECT movie_id,available FROM sessions WHERE country='US'").fetchone(), ("110907", 1))
+        self.assertEqual(len(http.calls), 2)
+        self.assertIn("/papi/theaters/31/showtimes", http.calls[0][1])
 
     def test_one_country_error_does_not_stop_next_country(self):
         class Counters:

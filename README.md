@@ -24,7 +24,7 @@ O gatilho de uma hora é o próprio `--loop`: o processo executa um ciclo, esper
 
 Erros de requisição são registrados em `data/cinemark.log` (ou no caminho definido por `--log`) e na tabela `requests`. Falhas inesperadas de um país são registradas com traceback e os demais países do ciclo continuam. O arquivo gira ao atingir 5 MB e mantém três versões anteriores. A tabela `runs` mostra quantos erros ocorreram em cada ciclo.
 
-Para EUA, passe os IDs atuais dos filmes com `--us-movie-ids 110907,...`. Sem eles, o coletor só atualiza o cadastro dos cinemas americanos. A documentação informa a rota de sessões por `movieId`, mas não uma rota de catálogo completa que permita descobrir todos os IDs automaticamente.
+Nos EUA, a coleta descobre os filmes e sessões pela programação de cada cinema (`/papi/theaters/{id}/showtimes?date=...`). `--us-movie-ids` é uma alternativa para quando essa rota falhar.
 
 ## Banco
 

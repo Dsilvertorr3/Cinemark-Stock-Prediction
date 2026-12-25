@@ -267,55 +267,68 @@ def usa(http, db, days_ahead, movie_ids):
             db.theater("US", tid, value(theater, "theaterName"), value(theater, "city"), tz, status="Open", raw=theater)
         theaters = db.theaters_recent("US")
     for tid, _, _, tz, _ in theaters:
-        if not movie_ids:
-            continue
         for offset in range(days_ahead + 1):
             day = (datetime.now(ZoneInfo(tz or "UTC")).date() + timedelta(days=offset)).isoformat()
-            for mid in movie_ids:
-                showtimes, req_id = safe_get(http, "US", f"https://www.cinemark.com/papi/movies/{mid}/showtimes",
-                                             {"theaterId": tid, "date": day})
-                for group in value(showtimes, "theaters") or []:
-                    for print_type in value(group, "showtimesByPrintType") or []:
-                        for session in value(print_type, "showtimes") or []:
-                            sid = value(session, "id")
-                            start = value(session, "startTime")
-                            if sid is None or not wanted(start, tz, days_ahead):
-                                continue
-                            db.session("US", tid, sid, request_id=req_id, movie_id=str(mid),
-                                       movie_title=value(showtimes, "movieTitle"), starts_at=as_utc(start, tz),
-                                       format=value(print_type, "printTypeName"),
-                                       available=as_int(value(session, "seatsAvailable")),
-                                       capacity=as_int(value(session, "totalSeats")),
-                                       availability_source="showtimes", source_json=session)
-                            local_start = str(start)
+            schedule, req_id = safe_get(http, "US", f"https://www.cinemark.com/papi/theaters/{tid}/showtimes",
+                                        {"date": day})
+            if isinstance(schedule, list):
+                movies = [(movie, req_id) for movie in schedule]
+            elif movie_ids:
+                # A rota por filme permanece como alternativa quando o cinema falha.
+                movies = []
+                for mid in movie_ids:
+                    payload, movie_req = safe_get(http, "US", f"https://www.cinemark.com/papi/movies/{mid}/showtimes",
+                                                  {"theaterId": tid, "date": day})
+                    for group in value(payload, "theaters") or []:
+                        movies.append(({**group, "cinemarkMovieId": mid,
+                                        "movieTitle": value(payload, "movieTitle")}, movie_req))
+            else:
+                movies = []
+            for movie, movie_req in movies:
+                mid = value(movie, "cinemarkMovieId", "movieId")
+                if mid is None:
+                    continue
+                for print_type in value(movie, "showtimesByPrintType") or []:
+                    for session in value(print_type, "showtimes") or []:
+                        sid = value(session, "id")
+                        start = value(session, "startTime")
+                        if sid is None or not wanted(start, tz, days_ahead):
+                            continue
+                        db.session("US", tid, sid, request_id=movie_req, movie_id=str(mid),
+                                   movie_title=value(movie, "movieTitle"), starts_at=as_utc(start, tz),
+                                   format=value(print_type, "printTypeName"),
+                                   available=as_int(value(session, "seatsAvailable")),
+                                   capacity=as_int(value(session, "totalSeats")),
+                                   availability_source="showtimes", source_json=session)
+                        local_start = str(start)
+                        try:
+                            dt = datetime.fromisoformat(local_start.replace("Z", "+00:00"))
+                            if dt.tzinfo and tz:
+                                local_start = dt.astimezone(ZoneInfo(tz)).replace(tzinfo=None).isoformat()
+                        except ValueError:
+                            pass
+                        html, map_req = safe_get(http, "US", "https://www.cinemark.com/TicketSeatMap/",
+                            {"cinemarkMovieId": mid, "linkedShowtimeId": "", "showtime": local_start,
+                             "showtimeId": sid, "theaterId": tid}, json_body=False)
+                        if html is None:
+                            continue
+                        parser = UsSeatParser(sid)
+                        parser.feed(html)
+                        if parser.available + parser.unavailable:
+                            db.session("US", tid, sid, request_id=map_req,
+                                       available=parser.available, unavailable=parser.unavailable,
+                                       capacity=parser.available + parser.unavailable,
+                                       availability_source="seatmap_html")
+                        # Indisponível não é necessariamente vendido.
+                        for encoded in re.findall(r"rawExpressCheckoutBoxProducts\s*=\s*['\"]([A-Za-z0-9+/=]{40,})", html):
                             try:
-                                dt = datetime.fromisoformat(local_start.replace("Z", "+00:00"))
-                                if dt.tzinfo and tz:
-                                    local_start = dt.astimezone(ZoneInfo(tz)).replace(tzinfo=None).isoformat()
-                            except ValueError:
-                                pass
-                            html, map_req = safe_get(http, "US", "https://www.cinemark.com/TicketSeatMap/",
-                                {"cinemarkMovieId": mid, "linkedShowtimeId": "", "showtime": local_start,
-                                 "showtimeId": sid, "theaterId": tid}, json_body=False)
-                            if html is None:
+                                products = json.loads(base64.b64decode(encoded))
+                            except (ValueError, UnicodeError):
                                 continue
-                            parser = UsSeatParser(sid)
-                            parser.feed(html)
-                            if parser.available + parser.unavailable:
-                                db.session("US", tid, sid, request_id=map_req,
-                                           available=parser.available, unavailable=parser.unavailable,
-                                           capacity=parser.available + parser.unavailable,
-                                           availability_source="seatmap_html")
-                            # Indisponível não é necessariamente vendido.
-                            for encoded in re.findall(r"rawExpressCheckoutBoxProducts\s*=\s*['\"]([A-Za-z0-9+/=]{40,})", html):
-                                try:
-                                    products = json.loads(base64.b64decode(encoded))
-                                except (ValueError, UnicodeError):
+                            for ticket in products if isinstance(products, list) else []:
+                                if str(value(ticket, "showtimeId")) != str(sid):
                                     continue
-                                for ticket in products if isinstance(products, list) else []:
-                                    if str(value(ticket, "showtimeId")) != str(sid):
-                                        continue
-                                    db.price("US", tid, sid, value(ticket, "ticketTypeName") or "sem categoria", "USD",
-                                             base=as_money(value(ticket, "listPrice")),
-                                             fee=as_money(value(ticket, "ticketFee")),
-                                             total=as_money(value(ticket, "listPriceWithFee")), raw=ticket)
+                                db.price("US", tid, sid, value(ticket, "ticketTypeName") or "sem categoria", "USD",
+                                         base=as_money(value(ticket, "listPrice")),
+                                         fee=as_money(value(ticket, "ticketFee")),
+                                         total=as_money(value(ticket, "listPriceWithFee")), raw=ticket)

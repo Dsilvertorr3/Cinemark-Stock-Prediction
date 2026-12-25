@@ -55,7 +55,7 @@ def run_once(db, http, countries, days_ahead, us_movie_ids, end_grace_hours, ski
         try:
             (full_task if daily else refresh_task)()
             if (daily and mode == "auto" and http.errors == errors_before
-                    and http.requests > requests_before and not (country == "US" and not us_movie_ids)):
+                    and http.requests > requests_before):
                 for market, day in local_dates.items():
                     db.mark_daily_collected(market, day)
             if daily:
@@ -85,7 +85,7 @@ def main():
     parser.add_argument("--per-host-per-minute", type=float, default=60)
     parser.add_argument("--global-per-minute", type=float, default=80)
     parser.add_argument("--end-grace-hours", type=float, default=4)
-    parser.add_argument("--us-movie-ids", default="", help="IDs separados por vírgulas; exigidos para coletar sessões dos EUA")
+    parser.add_argument("--us-movie-ids", default="", help="IDs separados por vírgulas; alternativa para falha da rota por cinema dos EUA")
     parser.add_argument("--loop", action="store_true", help="Repetir a cada 60 minutos")
     parser.add_argument("--interval-minutes", type=int, default=60)
     args = parser.parse_args()
@@ -107,8 +107,6 @@ def main():
     db = Storage(args.db)
     http = HttpClient(db, args.per_host_per_minute, args.global_per_minute)
     movie_ids = [x.strip() for x in args.us_movie_ids.split(",") if x.strip()]
-    if "US" in countries and not movie_ids:
-        logging.warning("EUA: sem --us-movie-ids, só o cadastro de cinemas será coletado")
     while True:
         started = time.monotonic()
         run_once(db, http, countries, args.days_ahead, movie_ids, args.end_grace_hours, args.skip_seatmaps, args.mode)
