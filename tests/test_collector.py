@@ -22,10 +22,13 @@ class FakeHttp:
         self.responses = responses
         self.db = db
         self.calls = []
+        self.requests = 0
+        self.errors = 0
         self.blocked_hosts = set()
 
     def get(self, country, url, params=None, headers=None, json_body=True, allow_not_found=False):
         self.calls.append((country, url, params or {}))
+        self.requests += 1
         key = url.rsplit("/", 1)[-1]
         if key not in self.responses:
             raise AssertionError(key)
@@ -200,7 +203,8 @@ class CollectorTests(unittest.TestCase):
         http = Counters()
         def discovered(*args, **kwargs):
             http.requests += 1
-        at = datetime(2026, 1, 1, 7, tzinfo=timezone.utc)  # 04:00 em São Paulo
+            self.db.session("BR", "662", "s1", starts_at="2026-01-01T15:00:00+00:00")
+        at = datetime(2026, 1, 1, 6, tzinfo=timezone.utc)
         with patch("cinemark_collector.__main__.brasil", side_effect=discovered) as discover, \
              patch("cinemark_collector.__main__.refresh_brazil") as refresh:
             run_once(self.db, http, ["BR"], 0, 4, at=at)
@@ -208,26 +212,31 @@ class CollectorTests(unittest.TestCase):
         discover.assert_called_once()
         refresh.assert_called_once()
 
-    def test_auto_waits_until_four_am_in_each_country(self):
+    def test_auto_uses_sessions_of_local_day_for_each_country(self):
         class Counters:
             requests = 0
             errors = 0
         http = Counters()
         def discovered(*args, **kwargs):
             http.requests += 1
+            country = args[2] if isinstance(args[2], str) else "BR"
+            self.db.session(country, "1", "s1", starts_at="2026-01-01T16:00:00+00:00")
         with patch("cinemark_collector.__main__.brasil", side_effect=discovered) as br, \
-             patch("cinemark_collector.__main__.south_america", side_effect=discovered) as ar, \
-             patch("cinemark_collector.__main__.refresh_brazil") as refresh_br, \
-             patch("cinemark_collector.__main__.refresh_south") as refresh_ar:
+             patch("cinemark_collector.__main__.south_america", side_effect=discovered) as bo, \
+             patch("cinemark_collector.__main__.refresh_brazil"), \
+             patch("cinemark_collector.__main__.refresh_south"):
             run_once(self.db, http, ["BR"], 0, 4,
                      at=datetime(2026, 1, 1, 6, 59, tzinfo=timezone.utc))
-            self.assertEqual((br.call_count, ar.call_count), (0, 0))
+            self.assertTrue(self.db.daily_collected("BR", "2026-01-01"))
             run_once(self.db, http, ["BR", "BO"], 0, 4,
                      at=datetime(2026, 1, 1, 7, tzinfo=timezone.utc))
+            self.assertTrue(self.db.daily_collected("BR", "2026-01-01"))
+            self.assertTrue(self.db.daily_collected("BO", "2026-01-01"))
             run_once(self.db, http, ["BO"], 0, 4,
                      at=datetime(2026, 1, 1, 8, tzinfo=timezone.utc))
-        self.assertEqual((br.call_count, ar.call_count), (1, 1))
-        self.assertEqual((refresh_br.call_count, refresh_ar.call_count), (1, 1))
+        self.assertTrue(self.db.daily_collected("BO", "2026-01-01"))
+        br.assert_called_once()
+        bo.assert_called_once()
 
     def test_central_america_timezones_collect_separately(self):
         class Counters:
@@ -236,15 +245,74 @@ class CollectorTests(unittest.TestCase):
         http = Counters()
         def discovered(*args, **kwargs):
             http.requests += 1
-        with patch("cinemark_collector.__main__.central_america", side_effect=discovered) as discover, \
-             patch("cinemark_collector.__main__.refresh_central") as refresh:
+            for country in args[3]:
+                self.db.session(country, "1", "s1", starts_at="2026-01-01T16:00:00+00:00")
+        with patch("cinemark_collector.__main__.central_america", side_effect=discovered) as discover:
             run_once(self.db, http, ["CR", "PA"], 0, 4,
                      at=datetime(2026, 1, 1, 9, tzinfo=timezone.utc))
-        discover.assert_called_once()
-        self.assertEqual(discover.call_args.args[3], {"PA"})
-        self.assertEqual(refresh.call_args.args[2], ["CR"])
-        self.assertFalse(self.db.daily_collected("CR", "2026-01-01"))
+        self.assertEqual({next(iter(call.args[3])) for call in discover.call_args_list}, {"CR", "PA"})
+        self.assertTrue(self.db.daily_collected("CR", "2026-01-01"))
         self.assertTrue(self.db.daily_collected("PA", "2026-01-01"))
+
+    def test_brazil_registers_new_day_without_waiting_for_four_am(self):
+        self.db.theater("BR", "662", timezone_name="America/Sao_Paulo")
+        self.db.mark_daily_collected("BR", "2026-12-25")
+        previous = {"id": "previous", "date": "2026-12-25T21:00:00-03:00"}
+        current = {"id": "current", "date": "2026-12-26T21:00:00-03:00"}
+        http = FakeHttp({
+            "movie": {"dataResult": {"movies": [{"movie": {"id": 9128}, "dates": [
+                {"rooms": [{"sessions": [previous, current]}]}]}]}},
+            "seatmaps": {"dataResult": {"elements": [{"status": 1}, {"status": 2}]}},
+            "priceTable": {"dataResult": {"sessions": [
+                {"id": "current", "tickets": [{"name": "Inteira", "total": 42}]}]}},
+        }, self.db)
+        before_daily = datetime(2026, 12, 26, 6, tzinfo=timezone.utc)
+        run_once(self.db, http, ["BR"], 0, 4, at=before_daily)
+        self.assertEqual([url.rsplit("/", 1)[-1] for _, url, _ in http.calls],
+                         ["movie", "seatmaps", "priceTable"])
+        self.assertEqual(self.db.db.execute("SELECT session_id,available FROM sessions").fetchall(),
+                         [("current", 1)])
+        self.assertTrue(self.db.daily_collected("BR", "2026-12-26"))
+
+        http.calls.clear()
+        run_once(self.db, http, ["BR"], 0, 4, at=before_daily + timedelta(hours=1))
+        self.assertEqual([url.rsplit("/", 1)[-1] for _, url, _ in http.calls], ["seatmaps"])
+        self.assertTrue(self.db.daily_collected("BR", "2026-12-26"))
+        self.assertEqual(self.db.db.execute("SELECT total FROM prices").fetchall(), [(42.0,)])
+
+    def test_us_daily_discovers_each_theaters_local_day(self):
+        self.db.theater("US", "31", timezone_name="America/Chicago", status="Open")
+        self.db.theater("US", "32", timezone_name="America/Los_Angeles", status="Open")
+        self.db.mark_daily_collected("US", "2026-12-25")
+        http = FakeHttp({"showtimes": [{"showtimesByPrintType": [{"showtimes": [
+            {"id": "previous", "startTime": "2026-12-26T02:00:00+00:00", "seatsAvailable": 9},
+            {"id": "current", "startTime": "2026-12-26T19:00:00+00:00", "seatsAvailable": 20},
+        ]}]}]}, self.db)
+        run_once(self.db, http, ["US"], 0, 4, mode="auto",
+                 at=datetime(2026, 12, 26, 6, tzinfo=timezone.utc))
+        self.assertEqual({url.split("/")[-2]: params["date"] for _, url, params in http.calls},
+                         {"31": "2026-12-26", "32": "2026-12-25"})
+        self.assertEqual(self.db.db.execute(
+            "SELECT theater_id,session_id,available FROM sessions ORDER BY theater_id").fetchall(),
+            [("31", "current", 20), ("32", "previous", 9)])
+        self.assertTrue(self.db.daily_collected("US", "2026-12-26"))
+
+    def test_auto_registers_missing_theater_even_when_country_has_sessions(self):
+        self.db.theater("BR", "1", timezone_name="America/Sao_Paulo")
+        self.db.theater("BR", "2", timezone_name="America/Sao_Paulo")
+        self.db.session("BR", "1", "s1", starts_at="2026-12-26T18:00:00+00:00")
+        self.db.mark_daily_collected("BR", "2026-12-26")
+        class Counters:
+            requests = 0
+            errors = 0
+        http = Counters()
+        def discovered(*args, **kwargs):
+            http.requests += 1
+            self.db.session("BR", "2", "s2", starts_at="2026-12-26T19:00:00+00:00")
+        with patch("cinemark_collector.__main__.brasil", side_effect=discovered) as discover:
+            run_once(self.db, http, ["BR"], 0, 4,
+                     at=datetime(2026, 12, 26, 6, tzinfo=timezone.utc))
+        discover.assert_called_once()
 
     def test_us_refresh_uses_one_showtimes_request_for_two_sessions(self):
         date = datetime.now(ZoneInfo("America/New_York")).replace(hour=23, minute=0, second=0, microsecond=0).isoformat()

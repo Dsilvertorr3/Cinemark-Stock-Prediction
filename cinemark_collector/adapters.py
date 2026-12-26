@@ -1,7 +1,7 @@
 """Adaptadores das cinco famílias de fontes descritas na documentação."""
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .http import FetchError
@@ -33,20 +33,20 @@ def safe_get(http, country, url, params=None, headers=None, json_body=True, allo
         return None, None
 
 
-def wanted(starts, timezone_name, days_ahead):
+def wanted(starts, timezone_name, days_ahead, *, at=None):
     if not starts:
         return False
     try:
         local = datetime.fromisoformat(str(starts).replace("Z", "+00:00"))
         if local.tzinfo and timezone_name:
             local = local.astimezone(ZoneInfo(timezone_name))
-        today = datetime.now(ZoneInfo(timezone_name or "UTC")).date()
+        today = (at or datetime.now(timezone.utc)).astimezone(ZoneInfo(timezone_name or "UTC")).date()
         return today <= local.date() <= today + timedelta(days=days_ahead)
     except (ValueError, KeyError):
         return False
 
 
-def brasil(http, db, days_ahead, include_seatmaps=True):
+def brasil(http, db, days_ahead, include_seatmaps=True, *, at=None, availability_only=False):
     theaters = {tid: None for tid in db.theater_ids("BR")}
     if not theaters:
         states, _ = safe_get(http, "BR", BR + "/v1/states")
@@ -78,9 +78,10 @@ def brasil(http, db, days_ahead, include_seatmaps=True):
                     for session in value(room, "sessions") or []:
                         sid = value(session, "id", "sessionId")
                         start = value(session, "date", "sessionDateTime")
-                        if sid is None or not wanted(start, "America/Sao_Paulo", days_ahead):
+                        if sid is None or not wanted(start, "America/Sao_Paulo", days_ahead, at=at):
                             continue
-                        db.session("BR", tid, sid, request_id=req_id, movie_id=str(movie_id) if movie_id else None,
+                        db.session("BR", tid, sid, request_id=req_id, preserve_status=availability_only,
+                                   movie_id=str(movie_id) if movie_id else None,
                                    movie_title=movie_title, starts_at=as_utc(start, "America/Sao_Paulo"),
                                    room=str(value(room, "number") or ""), format=str(value(room, "features") or ""),
                                    audio=str(value(room, "audio") or ""), source_json=session)
@@ -96,11 +97,13 @@ def brasil(http, db, days_ahead, include_seatmaps=True):
                                 status = as_int(value(seat, "status"))
                                 if status in counts:
                                     counts[status] += 1
-                            if elements:
+                            if elements and availability_only:
+                                db.update_available("BR", tid, sid, counts[1], request_id=map_req)
+                            elif elements:
                                 db.session("BR", tid, sid, request_id=map_req, available=counts[1],
                                            blocked=counts[2], occupied=counts[3],
                                            capacity=sum(counts.values()), availability_source="seatmap")
-                        if movie_id:
+                        if movie_id and not availability_only:
                             day = str(start)[:10]
                             cache_key = (str(movie_id), day)
                             if cache_key not in price_cache:
@@ -117,7 +120,7 @@ def brasil(http, db, days_ahead, include_seatmaps=True):
                                              total=as_money(value(ticket, "total")), raw=ticket)
 
 
-def central_america(http, db, days_ahead, selected_countries=None):
+def central_america(http, db, days_ahead, selected_countries=None, *, at=None, availability_only=False):
     payload, _ = safe_get(http, "CA", CA + "/theatres")
     if payload is None:
         return
@@ -146,15 +149,16 @@ def central_america(http, db, days_ahead, selected_countries=None):
                         for session in value(version, "sessions") or []:
                             sid = value(session, "id")
                             start = value(session, "showtime")
-                            if sid is None or not wanted(start, CA_TIMEZONES[country], days_ahead):
+                            if sid is None or not wanted(start, CA_TIMEZONES[country], days_ahead, at=at):
                                 continue
-                            db.session(country, tid, sid, request_id=req_id, movie_id=str(value(movie, "corporate_film_id") or ""),
+                            db.session(country, tid, sid, request_id=req_id, preserve_status=availability_only,
+                                       movie_id=str(value(movie, "corporate_film_id") or ""),
                                        movie_title=value(movie, "title"), starts_at=as_utc(start, CA_TIMEZONES[country]),
                                        format=value(version, "title"), available=as_int(value(session, "seats_available")),
                                        availability_source="billboard", source_json=session)
 
 
-def south_america(http, db, country, days_ahead):
+def south_america(http, db, country, days_ahead, *, at=None, availability_only=False):
     base, timezone_name = SOUTH[country]
     headers = {"country": country}
     theater_ids = db.theater_ids(country)
@@ -180,7 +184,7 @@ def south_america(http, db, country, days_ahead):
             for session in items(showtimes):
                 sid = value(session, "sessionId")
                 start = value(session, "sessionDisplayDate", "sessionDateTime")
-                if sid is None or not wanted(start, timezone_name, days_ahead):
+                if sid is None or not wanted(start, timezone_name, days_ahead, at=at):
                     continue
                 occupation = value(session, "occupation") or {}
                 language = value(session, "language")
@@ -190,7 +194,8 @@ def south_america(http, db, country, days_ahead):
                 # BO/CL/PY/PE exibem os dígitos do relógio como hora local,
                 # apesar do sufixo de fuso presente no campo original.
                 normalized_start = str(raw_start).replace("Z", "").split("+")[0] if country != "AR" and raw_start else raw_start
-                db.session(country, tid, sid, request_id=req_id, movie_id=str(value(session, "movieId") or mid),
+                db.session(country, tid, sid, request_id=req_id, preserve_status=availability_only,
+                           movie_id=str(value(session, "movieId") or mid),
                            movie_title=value(session, "movieName") or movie_title,
                            starts_at=as_utc(normalized_start, timezone_name),
                            room=str(value(session, "theaterRoom") or ""),
@@ -201,7 +206,7 @@ def south_america(http, db, country, days_ahead):
                            availability_source="showtimes", source_json=session)
 
 
-def colombia(http, db, days_ahead):
+def colombia(http, db, days_ahead, *, at=None, availability_only=False):
     if not db.theater_ids("CO"):
         cities, _ = safe_get(http, "CO", CO + "/cities-theaters", {"$format": "json"})
         for city in items(cities) or value(cities, "Cities") or []:
@@ -217,18 +222,19 @@ def colombia(http, db, days_ahead):
                 tid = value(session, "CinemaId") or value(movie, "CinemaId")
                 sid = value(session, "SessionId")
                 start = value(session, "Showtime")
-                if tid is None or sid is None or not wanted(start, "America/Bogota", days_ahead):
+                if tid is None or sid is None or not wanted(start, "America/Bogota", days_ahead, at=at):
                     continue
-                db.session("CO", tid, sid, request_id=req_id,
+                db.session("CO", tid, sid, request_id=req_id, preserve_status=availability_only,
                            movie_id=str(value(movie, "MovieId", "Id") or ""),
                            movie_title=value(movie, "Title", "Name"),
                            starts_at=as_utc(start, "America/Bogota"), room=value(session, "ScreenName"),
                            available=as_int(value(session, "SeatsAvailable")),
                            availability_source="billboard", source_json=session)
-                seatmap, map_req = safe_get(http, "CO", CO + f"/cinemas/{tid}/sessions/{sid}/seat-plan")
-                # Os códigos Status/OriginalStatus ainda não têm legenda comercial validada.
-                if seatmap is not None:
-                    db.session("CO", tid, sid, request_id=map_req, source_json=session)
+                if not availability_only:
+                    seatmap, map_req = safe_get(http, "CO", CO + f"/cinemas/{tid}/sessions/{sid}/seat-plan")
+                    # Os códigos Status/OriginalStatus ainda não têm legenda comercial validada.
+                    if seatmap is not None:
+                        db.session("CO", tid, sid, request_id=map_req, source_json=session)
 
 
 def us_showtimes(http, theater_id, day):
@@ -252,7 +258,8 @@ def us_seat_counts(session):
     return {"capacity": capacity, "available": available, "unavailable": unavailable}
 
 
-def usa(http, db, days_ahead):
+def usa(http, db, days_ahead, *, at=None, availability_only=False):
+    at = at or datetime.now(timezone.utc)
     theaters = db.theaters_recent("US")
     if not theaters:
         payload, _ = safe_get(http, "US", "https://www.cinemark.com/papi/theaters", {"pageSize": 1000})
@@ -269,7 +276,7 @@ def usa(http, db, days_ahead):
         if "www.cinemark.com" in http.blocked_hosts:
             break
         tz = tz or "America/New_York"
-        today = datetime.now(ZoneInfo(tz)).date()
+        today = at.astimezone(ZoneInfo(tz)).date()
         for offset in range(days_ahead + 1):
             day = (today + timedelta(days=offset)).isoformat()
             schedule, req_id = us_showtimes(http, tid, day)
@@ -278,10 +285,10 @@ def usa(http, db, days_ahead):
             for movie, print_type, session in iter_us_showtimes(schedule):
                 sid = value(session, "id")
                 start = value(session, "startTime")
-                if sid is None or not wanted(start, tz, days_ahead):
+                if sid is None or not wanted(start, tz, days_ahead, at=at):
                     continue
                 mid = value(movie, "cinemarkMovieId", "movieId")
-                db.session("US", tid, sid, request_id=req_id,
+                db.session("US", tid, sid, request_id=req_id, preserve_status=availability_only,
                            movie_id=str(mid) if mid is not None else None,
                            movie_title=value(movie, "movieTitle"), starts_at=as_utc(start, tz),
                            format=value(print_type, "printTypeName"),

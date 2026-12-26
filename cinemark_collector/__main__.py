@@ -9,13 +9,16 @@ from pathlib import Path
 from .adapters import brasil, central_america, colombia, south_america, usa, SOUTH
 from .adapters import CA_TIMEZONES
 from .http import HttpClient
-from .refresh import refresh_brazil, refresh_central, refresh_south, refresh_colombia, refresh_usa
+from .refresh import refresh_brazil, refresh_central, refresh_south, refresh_colombia, refresh_usa, today_sessions
 from .storage import Storage, now_utc
 from zoneinfo import ZoneInfo
 
 
 def run_once(db, http, countries, days_ahead, end_grace_hours, skip_seatmaps=False,
              mode="auto", at=None):
+    at = at or datetime.now(timezone.utc)
+    if mode == "refresh":
+        days_ahead = 0
     started = now_utc()
     before_requests, before_errors = http.requests, http.errors
     run_id = db.db.execute("INSERT INTO runs(started_at) VALUES(?)", (started,)).lastrowid
@@ -23,41 +26,55 @@ def run_once(db, http, countries, days_ahead, end_grace_hours, skip_seatmaps=Fal
     tasks = []
     if "BR" in countries:
         tasks.append(("BR", ["BR"], "America/Sao_Paulo",
-                      lambda: brasil(http, db, days_ahead, include_seatmaps=not skip_seatmaps),
-                      lambda: refresh_brazil(http, db, end_grace_hours)))
+                      lambda **options: brasil(http, db, days_ahead, include_seatmaps=not skip_seatmaps,
+                                               **options),
+                      lambda: refresh_brazil(http, db, end_grace_hours, at=at)))
     central = sorted(set(countries) & {"CR", "SV", "GT", "HN", "NI", "PA"})
     for timezone_name in sorted({CA_TIMEZONES[m] for m in central}):
         markets = [m for m in central if CA_TIMEZONES[m] == timezone_name]
         tasks.append(("CA", markets, timezone_name,
-                      lambda ms=markets: central_america(http, db, days_ahead, set(ms)),
-                      lambda ms=markets: refresh_central(http, db, ms, end_grace_hours)))
+                      lambda ms=markets, **options: central_america(http, db, days_ahead, set(ms), **options),
+                      lambda ms=markets: refresh_central(http, db, ms, end_grace_hours, at=at)))
     for country in SOUTH:
         if country in countries:
             tasks.append((country, [country], SOUTH[country][1],
-                          lambda c=country: south_america(http, db, c, days_ahead),
-                          lambda c=country: refresh_south(http, db, c, end_grace_hours)))
+                          lambda c=country, **options: south_america(http, db, c, days_ahead, **options),
+                          lambda c=country: refresh_south(http, db, c, end_grace_hours, at=at)))
     if "CO" in countries:
         tasks.append(("CO", ["CO"], "America/Bogota",
-                      lambda: colombia(http, db, days_ahead),
-                      lambda: refresh_colombia(http, db, end_grace_hours)))
+                      lambda **options: colombia(http, db, days_ahead, **options),
+                      lambda: refresh_colombia(http, db, end_grace_hours, at=at)))
     if "US" in countries:
         tasks.append(("US", ["US"], "America/New_York",
-                      lambda: usa(http, db, days_ahead),
-                      lambda: refresh_usa(http, db, end_grace_hours)))
-    for country, markets, timezone_name, full_task, refresh_task in tasks:
-        local_times = {m: (at or datetime.now(timezone.utc)).astimezone(ZoneInfo(timezone_name)) for m in markets}
-        local_dates = {m: value.date().isoformat() for m, value in local_times.items()}
-        daily = mode == "full" or (mode == "auto" and any(
-            value.hour >= 4 and not db.daily_collected(m, local_dates[m])
-            for m, value in local_times.items()))
-        logging.info("%s %s (%s)", "Cadastro diário" if daily else "Disponibilidade", country, local_dates)
+                      lambda **options: usa(http, db, days_ahead, **options),
+                      lambda: refresh_usa(http, db, end_grace_hours, at=at)))
+    for country, markets, timezone_name, collect, refresh in tasks:
+        local_time = at.astimezone(ZoneInfo(timezone_name))
+        day = local_time.date().isoformat()
+        missing = []
+        for market in markets:
+            sessions = today_sessions(db, market, CA_TIMEZONES.get(market, timezone_name),
+                                      end_grace_hours, at=at)
+            covered = {theater_id for theater_id, *_ in sessions}
+            known = {row[0] for row in db.db.execute(
+                "SELECT theater_id FROM theaters WHERE country=? AND COALESCE(status,'Open')='Open'",
+                (market,))}
+            if not covered or known - covered:
+                missing.append(market)
+        daily = mode == "full" or (mode == "auto" and bool(missing))
         errors_before = http.errors
         requests_before = http.requests
         try:
-            (full_task if daily else refresh_task)()
+            if daily:
+                logging.info("Cadastro diário %s (%s)", ",".join(markets), day)
+                collect(at=at)
+            else:
+                logging.info("Disponibilidade %s (%s): atualizando sessões cadastradas",
+                             ",".join(markets), day)
+                refresh()
             if (daily and mode == "auto" and http.errors == errors_before
                     and http.requests > requests_before):
-                for market, day in local_dates.items():
+                for market in markets:
                     db.mark_daily_collected(market, day)
             if daily:
                 cutoff = (datetime.now(timezone.utc) - timedelta(hours=end_grace_hours)).isoformat()
@@ -81,7 +98,7 @@ def main():
     parser.add_argument("--countries", default="BR,US,CR,SV,GT,HN,NI,PA,AR,BO,CL,PY,PE,CO")
     parser.add_argument("--days-ahead", type=int, default=0, help="0 = somente sessões de hoje")
     parser.add_argument("--mode", choices=("auto", "full", "refresh"), default="auto",
-                        help="auto = cadastro uma vez ao dia e só assentos livres nos ciclos seguintes")
+                        help="auto = cadastro quando faltar sessão de hoje; refresh = disponibilidade")
     parser.add_argument("--skip-seatmaps", action="store_true", help="No Brasil, prioriza sessões e preços sem consultar mapas")
     parser.add_argument("--per-host-per-minute", type=float, default=60)
     parser.add_argument("--us-per-minute", type=float, default=20,

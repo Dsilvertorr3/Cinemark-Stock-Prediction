@@ -18,7 +18,9 @@ Requer Python 3.12 ou superior; não há dependências externas.
 python -m cinemark_collector --countries BR,AR,BO,CL,PY,PE,CR,SV,GT,HN,NI,PA,CO --db data/cinemark.db
 ```
 
-Para executar continuamente a cada hora, acrescente `--loop`. O modo padrão `--mode auto` cadastra as sessões da data local de cada país a partir de 04:00 uma vez ao dia e, nos ciclos seguintes, atualiza somente `available` e o horário da observação nas sessões já cadastradas. Não reconsulta preços nesses ciclos. Uma coleta pontual de datas futuras exige `--mode full --days-ahead N`. `--per-host-per-minute 60` limita os domínios a sessenta requisições por minuto, exceto os EUA, que começam em vinte por minuto (`--us-per-minute 20`) após respostas 429 no Databricks. `--global-per-minute 80` limita o total. Um 429 reduz a taxa daquele domínio. O processo deve ficar ativo em uma máquina ou serviço com armazenamento persistente.
+Para executar continuamente a cada hora, acrescente `--loop`. O modo padrão `--mode auto` faz o cadastro completo quando ainda não há sessão da data local de algum cinema conhecido. Se já existem sessões de hoje para os cinemas conhecidos, atualiza a disponibilidade dos assentos. O trigger do Databricks define os horários de execução. O modo `--mode refresh` atualiza apenas a disponibilidade das sessões cadastradas. Uma coleta pontual de datas futuras exige `--mode full --days-ahead N`.
+
+`--per-host-per-minute 60` limita os domínios a sessenta requisições por minuto, exceto os EUA, que começam em vinte por minuto (`--us-per-minute 20`) após respostas 429 no Databricks. `--global-per-minute 80` limita o total. Um 429 reduz a taxa daquele domínio. O processo deve ficar ativo em uma máquina ou serviço com armazenamento persistente.
 
 O gatilho de uma hora é o próprio `--loop`: o processo executa um ciclo, espera até completar o intervalo contado desde o início do ciclo e executa outro. Se um ciclo durar mais de uma hora, o próximo começa logo após o anterior. Fechar o processo ou desligar a máquina interrompe a coleta. Para manter isso permanentemente, execute em um servidor ou serviço agendado com disco persistente.
 

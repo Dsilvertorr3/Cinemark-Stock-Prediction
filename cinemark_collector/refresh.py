@@ -9,8 +9,8 @@ from .adapters import iter_us_showtimes, us_seat_counts, us_showtimes
 from .util import as_int, value
 
 
-def today_sessions(db, country, default_tz, end_grace_hours=4):
-    now = datetime.now(ZoneInfo(default_tz))
+def today_sessions(db, country, default_tz, end_grace_hours=4, *, at=None):
+    now = at or datetime.now(timezone.utc)
     # O limite UTC reduz a leitura do histórico; a data local de cada cinema
     # é verificada abaixo. Uma sessão de hoje pode continuar consultável após o início.
     earliest_utc = (now.astimezone(timezone.utc) - timedelta(days=1)).isoformat()
@@ -32,8 +32,8 @@ def today_sessions(db, country, default_tz, end_grace_hours=4):
     return selected
 
 
-def refresh_brazil(http, db, end_grace_hours=4):
-    for tid, sid, _, _ in today_sessions(db, "BR", "America/Sao_Paulo", end_grace_hours):
+def refresh_brazil(http, db, end_grace_hours=4, *, at=None):
+    for tid, sid, _, _ in today_sessions(db, "BR", "America/Sao_Paulo", end_grace_hours, at=at):
         payload, req_id = safe_get(http, "BR", BR + "/v1/seatmaps",
                                    {"theaterId": tid, "sessionId": sid, "sessionType": 0})
         elements = value(value(payload, "dataResult") or {}, "elements") or []
@@ -43,9 +43,9 @@ def refresh_brazil(http, db, end_grace_hours=4):
             db.update_available("BR", tid, sid, available, request_id=req_id)
 
 
-def refresh_central(http, db, countries, end_grace_hours=4):
+def refresh_central(http, db, countries, end_grace_hours=4, *, at=None):
     for country in countries:
-        sessions = today_sessions(db, country, CA_TIMEZONES[country], end_grace_hours)
+        sessions = today_sessions(db, country, CA_TIMEZONES[country], end_grace_hours, at=at)
         by_theater = defaultdict(set)
         for tid, sid, _, _ in sessions:
             by_theater[tid].add(str(sid))
@@ -60,9 +60,9 @@ def refresh_central(http, db, countries, end_grace_hours=4):
                                 db.update_available(country, tid, sid, as_int(value(session, "seats_available")), request_id=req_id)
 
 
-def refresh_south(http, db, country, end_grace_hours=4):
+def refresh_south(http, db, country, end_grace_hours=4, *, at=None):
     base, tz = SOUTH[country]
-    sessions = today_sessions(db, country, tz, end_grace_hours)
+    sessions = today_sessions(db, country, tz, end_grace_hours, at=at)
     by_pair = defaultdict(set)
     for tid, sid, _, raw in sessions:
         try:
@@ -81,8 +81,9 @@ def refresh_south(http, db, country, end_grace_hours=4):
                                     as_int(value(value(session, "occupation") or {}, "availableSeats")), request_id=req_id)
 
 
-def refresh_colombia(http, db, end_grace_hours=4):
-    wanted_ids = {(tid, sid) for tid, sid, _, _ in today_sessions(db, "CO", "America/Bogota", end_grace_hours)}
+def refresh_colombia(http, db, end_grace_hours=4, *, at=None):
+    sessions = today_sessions(db, "CO", "America/Bogota", end_grace_hours, at=at)
+    wanted_ids = {(tid, sid) for tid, sid, _, _ in sessions}
     if not wanted_ids:
         return
     payload, req_id = safe_get(http, "CO", CO + "/movies-billboard",
@@ -97,18 +98,18 @@ def refresh_colombia(http, db, end_grace_hours=4):
                     db.update_available("CO", tid, sid, as_int(value(session, "SeatsAvailable")), request_id=req_id)
 
 
-def refresh_usa(http, db, end_grace_hours=4):
-    sessions = today_sessions(db, "US", "America/New_York", end_grace_hours)
+def refresh_usa(http, db, end_grace_hours=4, *, at=None):
+    at = at or datetime.now(timezone.utc)
+    sessions = today_sessions(db, "US", "America/New_York", end_grace_hours, at=at)
     by_theater = defaultdict(set)
     for tid, sid, _, _ in sessions:
         by_theater[tid].add(sid)
     timezones = dict(db.db.execute("SELECT theater_id,timezone FROM theaters WHERE country='US'"))
-    now = datetime.now(timezone.utc)
     for tid, wanted_ids in by_theater.items():
         if "www.cinemark.com" in http.blocked_hosts:
             break
         tz = ZoneInfo(timezones.get(tid) or "America/New_York")
-        schedule, req_id = us_showtimes(http, tid, now.astimezone(tz).date().isoformat())
+        schedule, req_id = us_showtimes(http, tid, at.astimezone(tz).date().isoformat())
         for _, _, session in iter_us_showtimes(schedule):
             sid = str(value(session, "id"))
             counts = us_seat_counts(session)
