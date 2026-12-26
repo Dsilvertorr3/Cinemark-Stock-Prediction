@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .adapters import BR, CA, CO, COMPANY_ID, SOUTH, CA_TIMEZONES, safe_get
+from .adapters import iter_us_showtimes, us_seat_counts, us_showtimes
 from .util import as_int, value
 
 
@@ -98,21 +99,19 @@ def refresh_colombia(http, db, end_grace_hours=4):
 
 def refresh_usa(http, db, end_grace_hours=4):
     sessions = today_sessions(db, "US", "America/New_York", end_grace_hours)
-    by_query = defaultdict(set)
-    for tid, sid, mid, _ in sessions:
-        if mid:
-            date = db.db.execute("SELECT starts_at FROM sessions WHERE country='US' AND theater_id=? AND session_id=?",
-                                 (tid, sid)).fetchone()[0]
-            tz_row = db.db.execute("SELECT timezone FROM theaters WHERE country='US' AND theater_id=?", (tid,)).fetchone()
-            tz = tz_row[0] if tz_row and tz_row[0] else "America/New_York"
-            local_date = datetime.fromisoformat(date).astimezone(ZoneInfo(tz)).date().isoformat()
-            by_query[(tid, mid, local_date)].add(str(sid))
-    for (tid, mid, date), wanted_ids in by_query.items():
-        payload, req_id = safe_get(http, "US", f"https://www.cinemark.com/papi/movies/{mid}/showtimes",
-                                   {"theaterId": tid, "date": date})
-        for theater in value(payload, "theaters") or []:
-            for print_type in value(theater, "showtimesByPrintType") or []:
-                for session in value(print_type, "showtimes") or []:
-                    sid = str(value(session, "id"))
-                    if sid in wanted_ids:
-                        db.update_available("US", tid, sid, as_int(value(session, "seatsAvailable")), request_id=req_id)
+    by_theater = defaultdict(set)
+    for tid, sid, _, _ in sessions:
+        by_theater[tid].add(sid)
+    timezones = dict(db.db.execute("SELECT theater_id,timezone FROM theaters WHERE country='US'"))
+    now = datetime.now(timezone.utc)
+    for tid, wanted_ids in by_theater.items():
+        if "www.cinemark.com" in http.blocked_hosts:
+            break
+        tz = ZoneInfo(timezones.get(tid) or "America/New_York")
+        schedule, req_id = us_showtimes(http, tid, now.astimezone(tz).date().isoformat())
+        for _, _, session in iter_us_showtimes(schedule):
+            sid = str(value(session, "id"))
+            counts = us_seat_counts(session)
+            if sid in wanted_ids and any(counts[k] is not None for k in ("capacity", "available")):
+                db.session("US", tid, sid, request_id=req_id, preserve_status=True,
+                           availability_source="showtimes", **counts)

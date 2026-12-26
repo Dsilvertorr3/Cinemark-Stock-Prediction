@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
-from cinemark_collector.adapters import brasil, central_america, south_america, colombia, usa, UsSeatParser, wanted
+from cinemark_collector.adapters import brasil, central_america, south_america, colombia, usa, wanted
 from cinemark_collector.storage import Storage
 from cinemark_collector.__main__ import run_once
 from cinemark_collector.combine import combine
@@ -102,13 +102,6 @@ class CollectorTests(unittest.TestCase):
         row = self.db.db.execute("SELECT available,blocked,occupied FROM sessions WHERE country='CO'").fetchone()
         self.assertEqual(row, (218, None, None))
 
-    def test_us_seats_are_scoped_to_session(self):
-        parser = UsSeatParser("559258")
-        parser.feed('<button id="row1col1" showtimeId="559258" available="True"></button>'
-                    '<button id="row1col2" showtimeId="559258" available="False"></button>'
-                    '<button id="row1col3" showtimeId="other" available="False"></button>')
-        self.assertEqual((parser.available, parser.unavailable), (1, 1))
-
     def test_us_discovers_sessions_without_movie_ids(self):
         start = datetime.now(ZoneInfo("America/Chicago")).replace(
             hour=15, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
@@ -117,29 +110,13 @@ class CollectorTests(unittest.TestCase):
             "showtimes": [{"cinemarkMovieId": 110907, "movieTitle": "Filme",
                            "showtimesByPrintType": [{"printTypeName": "Standard", "showtimes": [
                                {"id": 559258, "startTime": start, "seatsAvailable": 30, "totalSeats": 60}]}]}],
-            "": '<button id="row1col1" showtimeId="559258" available="True"></button>',
         }, self.db)
-        usa(http, self.db, 0, [])
+        usa(http, self.db, 0)
         self.assertEqual(self.db.db.execute(
-            "SELECT movie_id,available FROM sessions WHERE country='US'").fetchone(), ("110907", 1))
-        self.assertEqual(len(http.calls), 2)
+            "SELECT movie_id,capacity,available,unavailable FROM sessions WHERE country='US'").fetchone(),
+            ("110907", 60, 30, 30))
+        self.assertEqual(len(http.calls), 1)
         self.assertIn("/papi/theaters/31/showtimes", http.calls[0][1])
-
-    def test_us_registers_all_theaters_before_requesting_maps(self):
-        start = datetime.now(ZoneInfo("America/Chicago")).replace(
-            hour=15, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
-        for tid in ("31", "32"):
-            self.db.theater("US", tid, timezone_name="America/Chicago")
-        http = FakeHttp({
-            "showtimes": [{"cinemarkMovieId": 110907, "movieTitle": "Filme",
-                           "showtimesByPrintType": [{"showtimes": [
-                               {"id": 559258, "startTime": start, "seatsAvailable": 30, "totalSeats": 60}]}]}],
-            "": '<button id="row1col1" showtimeId="559258" available="True"></button>',
-        }, self.db)
-        usa(http, self.db, 0, [], seatmap_max=1)
-        self.assertEqual(self.db.db.execute("SELECT count(*) FROM sessions WHERE country='US'").fetchone()[0], 2)
-        self.assertEqual([url.rsplit("/", 1)[-1] for _, url, _ in http.calls[:2]], ["showtimes", "showtimes"])
-        self.assertEqual(sum("TicketSeatMap" in url for _, url, _ in http.calls), 1)
 
     def test_one_country_error_does_not_stop_next_country(self):
         class Counters:
@@ -149,7 +126,7 @@ class CollectorTests(unittest.TestCase):
         with patch("cinemark_collector.__main__.brasil", side_effect=RuntimeError("falha simulada")), \
              patch("cinemark_collector.__main__.south_america") as next_country:
             with self.assertLogs(level="ERROR") as logs:
-                run_once(self.db, http, ["BR", "AR"], 0, [], 4,
+                run_once(self.db, http, ["BR", "AR"], 0, 4,
                          at=datetime(2026, 1, 1, 7, tzinfo=timezone.utc))
         next_country.assert_called_once()
         self.assertIn("falha simulada", " ".join(logs.output))
@@ -226,8 +203,8 @@ class CollectorTests(unittest.TestCase):
         at = datetime(2026, 1, 1, 7, tzinfo=timezone.utc)  # 04:00 em São Paulo
         with patch("cinemark_collector.__main__.brasil", side_effect=discovered) as discover, \
              patch("cinemark_collector.__main__.refresh_brazil") as refresh:
-            run_once(self.db, http, ["BR"], 0, [], 4, at=at)
-            run_once(self.db, http, ["BR"], 0, [], 4, at=at)
+            run_once(self.db, http, ["BR"], 0, 4, at=at)
+            run_once(self.db, http, ["BR"], 0, 4, at=at)
         discover.assert_called_once()
         refresh.assert_called_once()
 
@@ -242,12 +219,12 @@ class CollectorTests(unittest.TestCase):
              patch("cinemark_collector.__main__.south_america", side_effect=discovered) as ar, \
              patch("cinemark_collector.__main__.refresh_brazil") as refresh_br, \
              patch("cinemark_collector.__main__.refresh_south") as refresh_ar:
-            run_once(self.db, http, ["BR"], 0, [], 4,
+            run_once(self.db, http, ["BR"], 0, 4,
                      at=datetime(2026, 1, 1, 6, 59, tzinfo=timezone.utc))
             self.assertEqual((br.call_count, ar.call_count), (0, 0))
-            run_once(self.db, http, ["BR", "BO"], 0, [], 4,
+            run_once(self.db, http, ["BR", "BO"], 0, 4,
                      at=datetime(2026, 1, 1, 7, tzinfo=timezone.utc))
-            run_once(self.db, http, ["BO"], 0, [], 4,
+            run_once(self.db, http, ["BO"], 0, 4,
                      at=datetime(2026, 1, 1, 8, tzinfo=timezone.utc))
         self.assertEqual((br.call_count, ar.call_count), (1, 1))
         self.assertEqual((refresh_br.call_count, refresh_ar.call_count), (1, 1))
@@ -261,7 +238,7 @@ class CollectorTests(unittest.TestCase):
             http.requests += 1
         with patch("cinemark_collector.__main__.central_america", side_effect=discovered) as discover, \
              patch("cinemark_collector.__main__.refresh_central") as refresh:
-            run_once(self.db, http, ["CR", "PA"], 0, [], 4,
+            run_once(self.db, http, ["CR", "PA"], 0, 4,
                      at=datetime(2026, 1, 1, 9, tzinfo=timezone.utc))
         discover.assert_called_once()
         self.assertEqual(discover.call_args.args[3], {"PA"})
@@ -272,16 +249,22 @@ class CollectorTests(unittest.TestCase):
     def test_us_refresh_uses_one_showtimes_request_for_two_sessions(self):
         date = datetime.now(ZoneInfo("America/New_York")).replace(hour=23, minute=0, second=0, microsecond=0).isoformat()
         self.db.theater("US", "31", "San Antonio", timezone_name="America/New_York")
-        for sid in ("s1", "s2"):
-            self.db.session("US", "31", sid, movie_id="110907", starts_at=date,
+        for sid, movie in (("s1", "110907"), ("s2", "110908")):
+            self.db.session("US", "31", sid, movie_id=movie, starts_at=date,
                             movie_title="Filme", available=10, capacity=20,
                             availability_source="showtimes")
-        http = FakeHttp({"showtimes": {"theaters": [{"showtimesByPrintType": [{"showtimes": [
-            {"id": "s1", "seatsAvailable": 8}, {"id": "s2", "seatsAvailable": 7}
-        ]}]}]}}, self.db)
+        http = FakeHttp({"showtimes": [
+            {"cinemarkMovieId": 110907, "showtimesByPrintType": [{"showtimes": [
+                {"id": "s1", "seatsAvailable": 8, "totalSeats": 21}]}]},
+            {"cinemarkMovieId": 110908, "showtimesByPrintType": [{"showtimes": [
+                {"id": "s2", "seatsAvailable": 7}]}]},
+        ]}, self.db)
         refresh_usa(http, self.db)
         self.assertEqual(len(http.calls), 1)
-        self.assertEqual(self.db.db.execute("SELECT available FROM sessions ORDER BY session_id").fetchall(), [(8,), (7,)])
+        self.assertIn("/papi/theaters/31/showtimes", http.calls[0][1])
+        rows = self.db.db.execute(
+            "SELECT capacity,available,unavailable FROM sessions ORDER BY session_id").fetchall()
+        self.assertEqual(rows, [(21, 8, 13), (None, 7, None)])
 
     def test_default_date_window_is_local_today(self):
         local = datetime.now(ZoneInfo("America/Sao_Paulo"))

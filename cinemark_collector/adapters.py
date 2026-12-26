@@ -1,12 +1,7 @@
 """Adaptadores das cinco famílias de fontes descritas na documentação."""
-import base64
-from collections import deque
 import json
 import logging
-import re
-from datetime import datetime, timedelta, timezone
-from html import unescape
-from html.parser import HTMLParser
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .http import FetchError
@@ -27,27 +22,6 @@ CA_COUNTRIES = {"CR", "SV", "GT", "HN", "NI", "PA"}
 CA_TIMEZONES = {"CR": "America/Costa_Rica", "SV": "America/El_Salvador",
                 "GT": "America/Guatemala", "HN": "America/Tegucigalpa",
                 "NI": "America/Managua", "PA": "America/Panama"}
-
-
-class UsSeatParser(HTMLParser):
-    def __init__(self, session_id):
-        super().__init__()
-        self.session_id = str(session_id)
-        self.available = 0
-        self.unavailable = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag != "button":
-            return
-        attrs = dict(attrs)
-        if not re.fullmatch(r"row\d+col\d+", attrs.get("id", "")):
-            return
-        if attrs.get("showtimeid") != self.session_id:
-            return
-        if attrs.get("available", "").lower() == "true":
-            self.available += 1
-        elif attrs.get("available", "").lower() == "false":
-            self.unavailable += 1
 
 
 def safe_get(http, country, url, params=None, headers=None, json_body=True, allow_not_found=False):
@@ -257,7 +231,28 @@ def colombia(http, db, days_ahead):
                     db.session("CO", tid, sid, request_id=map_req, source_json=session)
 
 
-def usa(http, db, days_ahead, movie_ids, seatmap_max=1000):
+def us_showtimes(http, theater_id, day):
+    return safe_get(http, "US", f"https://www.cinemark.com/papi/theaters/{theater_id}/showtimes",
+                    {"date": day})
+
+
+def iter_us_showtimes(schedule):
+    for movie in items(schedule):
+        for print_type in value(movie, "showtimesByPrintType") or []:
+            for session in value(print_type, "showtimes") or []:
+                yield movie, print_type, session
+
+
+def us_seat_counts(session):
+    capacity = as_int(value(session, "totalSeats"))
+    available = as_int(value(session, "seatsAvailable"))
+    unavailable = None
+    if capacity is not None and available is not None and 0 <= available <= capacity:
+        unavailable = capacity - available
+    return {"capacity": capacity, "available": available, "unavailable": unavailable}
+
+
+def usa(http, db, days_ahead):
     theaters = db.theaters_recent("US")
     if not theaters:
         payload, _ = safe_get(http, "US", "https://www.cinemark.com/papi/theaters", {"pageSize": 1000})
@@ -269,101 +264,27 @@ def usa(http, db, days_ahead, movie_ids, seatmap_max=1000):
             db.theater("US", tid, value(theater, "theaterName"), value(theater, "city"), tz, status="Open", raw=theater)
         theaters = db.theaters_recent("US")
 
-    # Primeiro cadastra a programação inteira. Uma falha de mapa não impede
-    # que os próximos cinemas sejam incluídos no consolidado.
-    by_theater = {}
     scheduled_theaters = 0
     for tid, _, _, tz, _ in theaters:
         if "www.cinemark.com" in http.blocked_hosts:
             break
-        candidates = []
+        tz = tz or "America/New_York"
+        today = datetime.now(ZoneInfo(tz)).date()
         for offset in range(days_ahead + 1):
-            day = (datetime.now(ZoneInfo(tz or "UTC")).date() + timedelta(days=offset)).isoformat()
-            schedule, req_id = safe_get(http, "US", f"https://www.cinemark.com/papi/theaters/{tid}/showtimes",
-                                        {"date": day})
-            if isinstance(schedule, list):
-                movies = [(movie, req_id) for movie in schedule]
+            day = (today + timedelta(days=offset)).isoformat()
+            schedule, req_id = us_showtimes(http, tid, day)
+            if isinstance(schedule, list) and offset == 0:
                 scheduled_theaters += 1
-            elif movie_ids:
-                movies = []
-                for mid in movie_ids:
-                    payload, movie_req = safe_get(http, "US", f"https://www.cinemark.com/papi/movies/{mid}/showtimes",
-                                                  {"theaterId": tid, "date": day})
-                    for group in value(payload, "theaters") or []:
-                        movies.append(({**group, "cinemarkMovieId": mid,
-                                        "movieTitle": value(payload, "movieTitle")}, movie_req))
-            else:
-                movies = []
-            for movie, movie_req in movies:
+            for movie, print_type, session in iter_us_showtimes(schedule):
+                sid = value(session, "id")
+                start = value(session, "startTime")
+                if sid is None or not wanted(start, tz, days_ahead):
+                    continue
                 mid = value(movie, "cinemarkMovieId", "movieId")
-                if mid is None:
-                    continue
-                for print_type in value(movie, "showtimesByPrintType") or []:
-                    for session in value(print_type, "showtimes") or []:
-                        sid = value(session, "id")
-                        start = value(session, "startTime")
-                        if sid is None or not wanted(start, tz, days_ahead):
-                            continue
-                        starts_at = as_utc(start, tz)
-                        db.session("US", tid, sid, request_id=movie_req, movie_id=str(mid),
-                                   movie_title=value(movie, "movieTitle"), starts_at=starts_at,
-                                   format=value(print_type, "printTypeName"),
-                                   available=as_int(value(session, "seatsAvailable")),
-                                   capacity=as_int(value(session, "totalSeats")),
-                                   availability_source="showtimes", source_json=session)
-                        local_start = str(start)
-                        try:
-                            dt = datetime.fromisoformat(local_start.replace("Z", "+00:00"))
-                            if dt.tzinfo and tz:
-                                local_start = dt.astimezone(ZoneInfo(tz)).replace(tzinfo=None).isoformat()
-                        except ValueError:
-                            pass
-                        candidates.append((starts_at or "", str(mid), str(sid), local_start,
-                                           value(session, "linkedShowtimeId") or ""))
-        if candidates:
-            now = datetime.now(timezone.utc).isoformat()
-            candidates.sort(key=lambda row: (row[0] < now, row[0]))
-            by_theater[str(tid)] = deque(candidates)
-    logging.info("US: programação consultada em %s/%s cinemas; %s mapas candidatos",
-                 scheduled_theaters, len(theaters), sum(map(len, by_theater.values())))
-
-    # Distribui as chamadas de mapa entre os cinemas e limita o custo do ciclo.
-    pending = deque(by_theater.items())
-    map_attempts = map_successes = 0
-    while pending and map_attempts < seatmap_max and "www.cinemark.com" not in http.blocked_hosts:
-        tid, candidates = pending.popleft()
-        _, mid, sid, local_start, linked_id = candidates.popleft()
-        if candidates:
-            pending.append((tid, candidates))
-        map_attempts += 1
-        html, map_req = safe_get(http, "US", "https://www.cinemark.com/TicketSeatMap/",
-            {"cinemarkMovieId": mid, "linkedShowtimeId": linked_id, "showtime": local_start,
-             "showtimeId": sid, "theaterId": tid}, json_body=False, allow_not_found=True)
-        if html is None:
-            continue
-        parser = UsSeatParser(sid)
-        parser.feed(html)
-        if parser.available + parser.unavailable:
-            map_successes += 1
-            db.session("US", tid, sid, request_id=map_req,
-                       available=parser.available, unavailable=parser.unavailable,
-                       capacity=parser.available + parser.unavailable,
-                       availability_source="seatmap_html")
-        # Indisponível não é necessariamente vendido.
-        for encoded in re.findall(r"rawExpressCheckoutBoxProducts\s*=\s*['\"]([A-Za-z0-9+/=]{40,})", html):
-            try:
-                products = json.loads(base64.b64decode(encoded))
-            except (ValueError, UnicodeError):
-                continue
-            for ticket in products if isinstance(products, list) else []:
-                if str(value(ticket, "showtimeId")) != str(sid):
-                    continue
-                db.price("US", tid, sid, value(ticket, "ticketTypeName") or "sem categoria", "USD",
-                         base=as_money(value(ticket, "listPrice")),
-                         fee=as_money(value(ticket, "ticketFee")),
-                         total=as_money(value(ticket, "listPriceWithFee")), raw=ticket)
-    logging.info("US: %s mapas com assentos de %s tentativas (limite %s)",
-                 map_successes, map_attempts, seatmap_max)
-    if map_attempts and not map_successes:
-        http.errors += 1
-        logging.error("US: nenhum mapa de assentos disponível; cadastro diário será repetido")
+                db.session("US", tid, sid, request_id=req_id,
+                           movie_id=str(mid) if mid is not None else None,
+                           movie_title=value(movie, "movieTitle"), starts_at=as_utc(start, tz),
+                           format=value(print_type, "printTypeName"),
+                           availability_source="showtimes", source_json=session,
+                           **us_seat_counts(session))
+    logging.info("US: programação consultada em %s/%s cinemas", scheduled_theaters, len(theaters))

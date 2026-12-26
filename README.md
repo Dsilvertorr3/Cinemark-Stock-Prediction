@@ -8,7 +8,7 @@ Para executar e agendar a coleta no Databricks sem GitHub Actions, veja [databri
 
 O disparo automático do workflow `Coleta Cinemark` foi desativado durante a migração para Databricks. Ele ainda pode ser acionado manualmente em **Actions → Coleta Cinemark → Run workflow** como contingência. Cada execução restaura o SQLite do artefato mais recente, coleta e publica três artefatos: `cinemark-sqlite` (banco), `cinemark-exports` (CSVs por país e consolidado) e `cinemark-log` (erros). Baixe-os pela página da execução em **Actions**. A retenção é de sete dias; copie os arquivos para armazenamento duradouro antes desse prazo se precisar guardar o histórico.
 
-Para coletar sessões dos EUA, configure a variável de repositório `US_MOVIE_IDS` em **Settings → Secrets and variables → Actions → Variables**, com IDs separados por vírgula. Sem essa variável, o workflow cadastra apenas os cinemas americanos. Os demais países não precisam de credenciais no teste atual. O SQLite permanece nos artefatos, não no repositório. Se o artefato for removido ou expirar, a execução seguinte inicia um banco novo.
+A programação dos EUA não exige IDs de filmes. O SQLite permanece nos artefatos, não no repositório. Se o artefato for removido ou expirar, a execução seguinte inicia um banco novo.
 
 ## Executar
 
@@ -24,7 +24,7 @@ O gatilho de uma hora é o próprio `--loop`: o processo executa um ciclo, esper
 
 Erros de requisição são registrados em `data/cinemark.log` (ou no caminho definido por `--log`) e na tabela `requests`. Falhas inesperadas de um país são registradas com traceback e os demais países do ciclo continuam. O arquivo gira ao atingir 5 MB e mantém três versões anteriores. A tabela `runs` mostra quantos erros ocorreram em cada ciclo.
 
-Nos EUA, a coleta descobre os filmes e sessões pela programação de cada cinema (`/papi/theaters/{id}/showtimes?date=...`). `--us-movie-ids` é uma alternativa para quando essa rota falhar.
+Nos EUA, a coleta descobre os filmes e sessões pela programação de cada cinema (`/papi/theaters/{id}/showtimes?date=...`). A mesma rota fornece capacidade e assentos livres por sessão. O coletor calcula indisponíveis pela diferença entre os dois valores da mesma resposta.
 
 ## Banco
 
@@ -36,7 +36,7 @@ Nos EUA, a coleta descobre os filmes e sessões pela programação de cada cinem
 - `runs`: contagem de requisições, erros e sessões em cada execução.
 - `daily_collections`: país e data local cuja descoberta diária foi concluída.
 
-Preço e ocupação ficam nulos onde não foram confirmados. No Brasil, preços por sessão são extraídos da tabela pública. As rotas brasileiras exigiram cabeçalhos de origem, referência e navegador no runner do GitHub para responder com JSON; o workflow de diagnóstico verifica essa condição. Nos EUA, `--us-movie-ids` permite extrair preços e disponibilidade do HTML da sessão; a taxa online exibida à parte não é calculada. Na Colômbia, o mapa é arquivado, mas os códigos de assento não são convertidos em bloqueado/comprado sem legenda validada. A página de preço colombiana é renderizada no cliente e a extração do valor ainda não foi implementada. Preços gerais por cinema não são atribuídos a sessões. O campo `occupied` do Brasil reproduz o status 3 da fonte e não prova uma venda.
+Preço e ocupação ficam nulos onde não foram confirmados. No Brasil, preços por sessão são extraídos da tabela pública. As rotas brasileiras exigiram cabeçalhos de origem, referência e navegador no runner do GitHub para responder com JSON; o workflow de diagnóstico verifica essa condição. Na Colômbia, o mapa é arquivado, mas os códigos de assento não são convertidos em bloqueado/comprado sem legenda validada. A página de preço colombiana é renderizada no cliente e a extração do valor ainda não foi implementada. Preços gerais por cinema não são atribuídos a sessões. O campo `occupied` do Brasil reproduz o status 3 da fonte e não prova uma venda.
 
 O encerramento automático ocorre quatro horas após o horário de início registrado. Ajuste com `--end-grace-hours` se necessário. Sessões ausentes de uma resposta não são apagadas. As rotas de origem podem mudar; verifique os erros em `requests` e `runs`.
 
@@ -56,6 +56,6 @@ Uma coleta piloto real de um filme em um cinema argentino completou dois ciclos:
 python -m cinemark_collector.export --db data/all_countries.db --output-dir exports/consolidado
 ```
 
-O comando cria um CSV por país, `consolidado.csv` com as mesmas colunas e `cobertura.csv` com contagens de cinemas, sessões, observações, tarifas e erros. Cada linha de sessão inclui `prices_json` com todas as categorias ofertadas. No Brasil, `preco_inteira_total` e `preco_meia_total` correspondem às tarifas Inteira e Meia. Nos EUA, `preco_inteira_total` usa General Admission quando existe, ou Matinee; `preco_meia_total` usa a tarifa Child como referência solicitada, não uma meia-entrada legal. Os totais refletem apenas as parcelas incluídas pela fonte. Países sem sessões confirmadas recebem apenas o cabeçalho e aparecem com zero na cobertura.
+O comando cria um CSV por país, `consolidado.csv` com as mesmas colunas e `cobertura.csv` com contagens de cinemas, sessões, observações, tarifas e erros. Cada linha de sessão inclui `prices_json` com todas as categorias ofertadas. No Brasil, `preco_inteira_total` e `preco_meia_total` correspondem às tarifas Inteira e Meia. A coleta de preços está ativa apenas no Brasil. Preços dos EUA coletados em execuções anteriores ainda podem aparecer para essas sessões. Os totais refletem apenas as parcelas incluídas pela fonte. Países sem sessões confirmadas recebem apenas o cabeçalho e aparecem com zero na cobertura.
 
 Quando a coleta roda em bancos separados por mercado, use `python -m cinemark_collector.combine --source-dir data --db data/consolidado.db --output-dir exports/consolidado`. Esse comando também cria `cinemark-consolidado.zip` com o SQLite consolidado e todos os CSVs. Os bancos de origem preservam o vínculo completo entre requisições brutas e observações.

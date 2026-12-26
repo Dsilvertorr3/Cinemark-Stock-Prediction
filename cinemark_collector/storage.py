@@ -113,7 +113,8 @@ class Storage:
         return self.db.execute("SELECT movie_id,title FROM theater_movies WHERE country=? AND theater_id=? AND updated_at>=?",
                                (country, str(theater_id), cutoff)).fetchall()
 
-    def session(self, country, theater_id, session_id, *, request_id=None, observed_at=None, **fields):
+    def session(self, country, theater_id, session_id, *, request_id=None, observed_at=None,
+                preserve_status=False, **fields):
         if observed_at is None and request_id is not None:
             row = self.db.execute("SELECT fetched_at FROM requests WHERE id=?", (request_id,)).fetchone()
             observed_at = row[0] if row else None
@@ -126,8 +127,13 @@ class Storage:
             vals["source_json"] = json.dumps(vals["source_json"], ensure_ascii=False)
         keys = "country,theater_id,session_id," + ",".join(allowed) + ",first_seen_at,last_seen_at"
         values = [country, str(theater_id), str(session_id)] + list(vals.values()) + [observed_at, observed_at]
-        updates = ",".join(f"{k}=COALESCE(excluded.{k},sessions.{k})" for k in allowed if k != "source_json")
-        updates += ",source_json=COALESCE(excluded.source_json,sessions.source_json),last_seen_at=excluded.last_seen_at,status='active'"
+        # Atualiza os três números juntos, sem misturar medições de horários diferentes.
+        snapshot = ("capacity", "available", "unavailable") if country == "US" and fields.get("availability_source") == "showtimes" else ()
+        updates = ",".join(f"{k}=excluded.{k}" if k in snapshot else
+                           f"{k}=COALESCE(excluded.{k},sessions.{k})" for k in allowed)
+        updates += ",last_seen_at=excluded.last_seen_at"
+        if not preserve_status:
+            updates += ",status='active'"
         self.db.execute(f"INSERT INTO sessions({keys}) VALUES({','.join('?' for _ in values)}) ON CONFLICT(country,theater_id,session_id) DO UPDATE SET {updates}", values)
         if vals["availability_source"] and any(vals[k] is not None for k in ("available", "blocked", "occupied", "unavailable", "capacity")):
             self.db.execute("""INSERT OR IGNORE INTO session_observations(

@@ -103,10 +103,10 @@ def main():
     parser.add_argument("--countries", default="BR,US,CR,SV,GT,HN,NI,PA,AR,BO,CL,PY,PE,CO")
     parser.add_argument("--mode", choices=("auto", "full", "refresh"), default="auto")
     parser.add_argument("--skip-seatmaps", action="store_true")
-    parser.add_argument("--us-movie-ids", default="")
+    parser.add_argument("--us-movie-ids", help=argparse.SUPPRESS)
     parser.add_argument("--per-host-per-minute", type=float, default=60)
     parser.add_argument("--us-per-minute", type=float, default=20)
-    parser.add_argument("--us-seatmap-max", type=int, default=1000)
+    parser.add_argument("--us-seatmap-max", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--global-per-minute", type=float, default=80)
     args = parser.parse_args()
     volume, catalog, schema = volume_location(args.volume_path)
@@ -140,10 +140,8 @@ def main():
                 http = HttpClient(db, args.per_host_per_minute, args.global_per_minute,
                                   host_limits={"www.cinemark.com": args.us_per_minute})
                 countries = [part.strip().upper() for part in args.countries.split(",") if part.strip()]
-                run_once(db, http, countries, 0,
-                         [part.strip() for part in args.us_movie_ids.split(",") if part.strip()], 4,
-                         skip_seatmaps=args.skip_seatmaps, mode=args.mode,
-                         us_seatmap_max=args.us_seatmap_max)
+                run_once(db, http, countries, 0, 4,
+                         skip_seatmaps=args.skip_seatmaps, mode=args.mode)
                 db.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 db.db.close()
